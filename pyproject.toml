@@ -7,7 +7,12 @@ requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.26",
     "matplotlib>=3.8",
+    "pyqtgraph>=0.14.0",
+    "pyside6-essentials>=6.12",
 ]
+
+[project.scripts]
+pulseshaping-gui = "pulseshaping.gui.app:main"
 
 [build-system]
 requires = ["hatchling"]

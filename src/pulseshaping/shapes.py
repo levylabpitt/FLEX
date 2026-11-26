@@ -163,10 +163,11 @@ class Design:
 
 
 def design(spec: ShapeSpec, stripe_wl: np.ndarray, input_per_stripe: np.ndarray | None = None,
-           usable: np.ndarray | None = None) -> Design:
+           usable: np.ndarray | None = None, profile_fn=None) -> Design:
     """Turn a ShapeSpec into per-stripe transmission + phase (+ prediction if the input is known).
 
     ``usable``: stripes that may be shaped (e.g. calibrated ones); default all.
+    ``profile_fn``: optional custom profile ``f(wl_band_nm) -> 0..1`` instead of the preset.
     """
     n = stripe_wl.size
     lo, hi = sorted(spec.band)
@@ -179,8 +180,11 @@ def design(spec: ShapeSpec, stripe_wl: np.ndarray, input_per_stripe: np.ndarray 
         wl = stripe_wl[band]
         x = (wl - wl.min()) / max(wl.max() - wl.min(), 1e-12)
         nu = C_NM_FS / wl
-        p = {q.key: spec.params.get(q.key, q.default) for q in PRESETS[spec.preset].params}
-        profile[band] = np.clip(PRESETS[spec.preset].fn(wl, x, nu, p), 0, 1)
+        if profile_fn is not None:
+            profile[band] = np.clip(profile_fn(wl), 0, 1)
+        else:
+            p = {q.key: spec.params.get(q.key, q.default) for q in PRESETS[spec.preset].params}
+            profile[band] = np.clip(PRESETS[spec.preset].fn(wl, x, nu, p), 0, 1)
     else:
         warnings.append("Band contains no usable stripes")
 

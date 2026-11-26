@@ -1,26 +1,26 @@
-"""Closed-loop spectral amplitude shaping with the SLM + spectrometer.
+"""Closed-loop spectral amplitude shaping for the demo scripts.
 
 :func:`shape_spectrum` makes the output spectrum (binned per SLM stripe) proportional
-to a target profile across the band the input light covers, keeping the phase flat:
-T = k * target / input (k chosen so T <= 1 almost everywhere), refined by spectrometer
-feedback. :func:`plot_result` draws input vs shaped spectra, the SLM mask/levels and the
+to a target profile across the band the input light covers, keeping the phase flat.
+It is a thin wrapper around :func:`pulseshaping.shapes.design` and
+:func:`pulseshaping.routines.shaping.run_shape` (the same code the GUI uses).
+:func:`plot_result` draws input vs shaped spectra, the SLM mask/levels and the
 flat-phase temporal intensity. Used by ``scripts/*_shape_demo.py``.
 """
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
 import matplotlib.pyplot as plt
 import numpy as np
 
-from .slm import CAL_DIR, N_PIXELS, JenoptikSLM, PixelMap, StripeCalibration, shape_to_levels
-from .spectrometer import ASEQSpectrometer
-
-C_NM_FS = 299.792458  # speed of light, nm/fs
-SETTLE_S = 0.3
+from .analysis import temporal_intensity
+from .rig import Context, open_rig
+from .routines.shaping import run_shape
+from .shapes import ShapeSpec, design
+from .slm import N_PIXELS
 
 
 @dataclass
@@ -52,85 +52,38 @@ def shape_spectrum(
     iters: int = 3,
     threshold: float = 0.10,
     leave_on: bool = False,
+    sim: bool = False,
 ) -> ShapeResult:
     """Shape the output spectrum to ``target_fn(stripe_wavelengths_nm)`` (values 0..1).
 
-    ``target_fn`` receives the wavelengths of the stripes inside the band (input above
-    ``threshold`` of its peak) and returns the desired relative spectral intensity there.
+    ``target_fn`` receives the wavelengths of the stripes inside the band (calibrated
+    stripes whose input exceeds ``threshold`` of the peak) and returns the desired
+    relative spectral intensity there. Light outside the band is blocked.
     """
-    pm = PixelMap.load(CAL_DIR / "pixelmap.json")
-    cal = StripeCalibration.load(CAL_DIR / "phase_LO.npz")
-    swl = pm.wavelength()
-    measured = cal.meta["measured_a"] & cal.meta["measured_b"]
-    zero_phase = np.zeros(N_PIXELS)
-
-    with ASEQSpectrometer(exposure_ms=exposure_ms) as sp, JenoptikSLM() as slm:
-        wl = sp.wavelength
-        half_w = np.maximum(0.5 * np.abs(np.gradient(swl)), 0.25)
-        bins = [np.abs(wl - swl[j]) <= half_w[j] for j in range(N_PIXELS)]
-
-        def spectrum():
-            time.sleep(SETTLE_S)
-            sp.get_raw_frame()
-            return np.mean([sp.get_spectrum()[1] for _ in range(avg)], axis=0)
-
-        def per_stripe(s):
-            return np.array([s[b].mean() if b.any() else 0.0 for b in bins])
-
-        def apply(amplitude):
-            slm.set_levels(*shape_to_levels(np.clip(amplitude, 0, 1), zero_phase, pm, cal))
-            return spectrum()
-
-        s_in = apply(np.ones(N_PIXELS))
-        i_in = per_stripe(s_in)
-        band = measured & (i_in > threshold * i_in.max())
-        tgt = np.zeros(N_PIXELS)
-        tgt[band] = np.clip(target_fn(swl[band]), 0, 1)
-
-        sel = band & (tgt > 0.2)
-        k = float(np.percentile(i_in[sel] / tgt[sel], 5))
-        amp = np.where(band, np.sqrt(np.clip(k * tgt / np.where(i_in > 0, i_in, np.inf), 0, 1)), 0.0)
-        jb = np.where(band)[0]
+    with open_rig(sim=sim, exposure_ms=exposure_ms, leave_on=leave_on) as rig:
+        if rig.cal is None or rig.pixelmap is None:
+            raise RuntimeError("needs calibration/pixelmap.json and calibration/phase_LO.npz")
+        swl = rig.pixelmap.wavelength()
+        usable = np.asarray(rig.cal.meta["measured_a"]) & np.asarray(rig.cal.meta["measured_b"])
+        rig.apply_shape(np.ones(N_PIXELS), np.zeros(N_PIXELS))
+        s_in = rig.spectrum(avg, settle=True)
+        i_in = rig.per_stripe(s_in)
+        lit = usable & (i_in > threshold * i_in.max())
+        spec = ShapeSpec(band=(float(swl[lit].min()), float(swl[lit].max())), outside="block", mode="output")
+        d = design(spec, swl, i_in, usable, profile_fn=target_fn)
+        jb = np.where(d.band)[0]
         print(f"Band {swl[jb].min():.0f}-{swl[jb].max():.0f} nm (stripes {jb.min()}-{jb.max()}); "
-              f"output scaled to {k / i_in.max():.2f} of the input peak")
+              f"output scaled to {d.k / i_in.max():.2f} of the input peak")
+        def report(name, p):
+            if name == "shape_iteration":
+                print(f"  iteration {p['iteration']}: rms error {p['rms']:.3f} of target peak")
 
-        rms, outs = [], []
-        for it in range(iters + 1):
-            s_out = apply(amp)
-            o = per_stripe(s_out)
-            want = k * tgt
-            err = (o - want)[band] / k
-            rms.append(float(np.sqrt(np.mean(err ** 2))))
-            outs.append((s_out, o))
-            print(f"  iteration {it}: rms error {rms[-1]:.3f} of target peak")
-            if it == iters:
-                break
-            i_in = per_stripe(apply(np.ones(N_PIXELS)))  # source drifts: refresh
-            T_meas = np.clip(o / np.where(i_in > 0, i_in, np.inf), 1e-4, None)
-            T_want = np.clip(want / np.where(i_in > 0, i_in, np.inf), 0, 1)
-            gain = np.where(T_want > 0.01, np.sqrt(T_want / T_meas), 1.0)
-            amp = np.where(band & (T_want > 0.01), np.clip(amp * gain ** 0.8, 0, 1), np.where(band, 0.0, amp))
-
-        la, lb = shape_to_levels(np.clip(amp, 0, 1), zero_phase, pm, cal)
+        res = run_shape(rig, Context(on_progress=lambda f, m: None, on_data=report), d, iterations=iters, avg=avg)
         if leave_on:
             print("Leaving the shape on the SLM (slm.init() clears it).")
-        else:
-            slm.init()
-
-    return ShapeResult(wl, s_in, outs[-1][0], outs[0][0], swl, band, tgt, k, outs[0][1], outs[-1][1],
-                       amp, la, lb, rms)
-
-
-def temporal_intensity(wl_nm, spectrum, n=8192):
-    """|E(t)|^2 for a flat spectral phase (transform limit); returns (t in fs, intensity)."""
-    nu = C_NM_FS / wl_nm  # PHz
-    order = np.argsort(nu)
-    nu, s = nu[order], np.clip(spectrum[order], 0, None)
-    grid = np.linspace(nu.min(), nu.max(), n)
-    amp = np.sqrt(np.interp(grid, nu, s * wl_nm[order] ** 2))  # per-frequency density
-    field = np.fft.fftshift(np.fft.fft(amp, 8 * n))
-    t = np.fft.fftshift(np.fft.fftfreq(8 * n, grid[1] - grid[0]))
-    return t, np.abs(field) ** 2
+        o_open = rig.per_stripe(res.open_loop_spectrum)
+        return ShapeResult(rig.wavelength, s_in, res.spectrum, res.open_loop_spectrum, swl, d.band, d.profile,
+                           d.k, o_open, res.per_stripe, res.amplitude, res.levels_a, res.levels_b, res.rms)
 
 
 def plot_result(r: ShapeResult, title: str, t_range: float = 400.0):
@@ -168,8 +121,8 @@ def plot_result(r: ShapeResult, title: str, t_range: float = 400.0):
 
     ax4 = fig.add_subplot(gs[2, 1])
     sel = (r.wl > lo - 20) & (r.wl < hi + 20)
-    t, p_in = temporal_intensity(r.wl[sel], r.s_in[sel])
-    _, p_out = temporal_intensity(r.wl[sel], r.s_out[sel])
+    t, p_in = temporal_intensity(r.wl[sel], r.s_in[sel], n=8192)
+    _, p_out = temporal_intensity(r.wl[sel], r.s_out[sel], n=8192)
     ax4.plot(t, p_in / p_in.max(), color="0.55", lw=0.9, label="input")
     ax4.plot(t, p_out / p_in.max(), color="C3", lw=0.9, label="shaped")
     ax4.set(xlim=(-t_range, t_range), xlabel="Time (fs)", ylabel="Intensity (norm. to input peak)",

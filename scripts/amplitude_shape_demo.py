@@ -35,6 +35,7 @@ def main():
     ap.add_argument("--avg", type=int, default=5)
     ap.add_argument("--iters", type=int, default=3)
     ap.add_argument("--no-show", action="store_true")
+    ap.add_argument("--sim", action="store_true", help="simulated instruments")
     args = ap.parse_args()
     if args.no_show:
         matplotlib.use("Agg")
@@ -45,7 +46,7 @@ def main():
     out = Path(__file__).resolve().parents[1] / "data" / "amplitude_shape" / datetime.now().strftime("%Y%m%d_%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
     r = shape_spectrum(target_profile, exposure_ms=args.exposure, avg=args.avg, iters=args.iters,
-                       leave_on=not args.no_show)
+                       leave_on=not args.no_show, sim=args.sim)
     r.save(out / "data.npz")
     fig = plot_result(r, "Spectrum: ramp | zero | Gaussian | zero | step + ramp")
     fig.savefig(out / "amplitude_shape.png", dpi=90)

@@ -31,6 +31,7 @@ def main():
     ap.add_argument("--avg", type=int, default=5)
     ap.add_argument("--iters", type=int, default=3)
     ap.add_argument("--no-show", action="store_true")
+    ap.add_argument("--sim", action="store_true", help="simulated instruments")
     args = ap.parse_args()
     if args.no_show:
         matplotlib.use("Agg")
@@ -49,7 +50,7 @@ def main():
     out = Path(__file__).resolve().parents[1] / "data" / "sine_shape" / datetime.now().strftime("%Y%m%d_%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
     r = shape_spectrum(target, exposure_ms=args.exposure, avg=args.avg, iters=args.iters,
-                       leave_on=not args.no_show)
+                       leave_on=not args.no_show, sim=args.sim)
     r.save(out / "data.npz")
     sat_fs = 1e3 / info["dnu_THz"]
     print(f"Modulation period {info['dnu_THz']:.1f} THz -> satellite pulses at +-{sat_fs:.0f} fs (flat phase)")

@@ -142,3 +142,50 @@ class Rig:
         for m in "AB":
             self.set_mode(m, prev[m])
         return s
+
+
+class open_rig:
+    """Context manager for scripts: connect (real or simulated) instruments + load the default calibration.
+
+        with open_rig(sim=False, exposure_ms=1.5) as rig:
+            ...
+    The SLM is initialised on entry; on exit it is reset unless ``leave_on`` is True.
+    """
+
+    def __init__(self, sim: bool = False, exposure_ms: float = 1.5, load_calibration: bool = True,
+                 leave_on: bool = False):
+        self.sim, self.exposure_ms, self.load, self.leave_on = sim, exposure_ms, load_calibration, leave_on
+        self.rig = None
+
+    def __enter__(self) -> Rig:
+        from .slm import CAL_DIR
+        if self.sim:
+            from .sim import SimSLM, SimSpectrometer, SimWorld
+            world = SimWorld()
+            spec, slm = SimSpectrometer(world, exposure_ms=self.exposure_ms), SimSLM(world)
+        else:
+            from .slm import JenoptikSLM
+            from .spectrometer import ASEQSpectrometer
+            spec = ASEQSpectrometer(exposure_ms=self.exposure_ms)
+            try:
+                slm = JenoptikSLM()
+            except Exception:
+                spec.close()
+                raise
+        pm = cal = None
+        if self.load:
+            if (CAL_DIR / "pixelmap.json").exists():
+                pm = PixelMap.load(CAL_DIR / "pixelmap.json")
+            if (CAL_DIR / "phase_LO.npz").exists():
+                cal = StripeCalibration.load(CAL_DIR / "phase_LO.npz")
+        self.rig = Rig(spec, slm, pm, cal)
+        return self.rig
+
+    def __exit__(self, *exc) -> None:
+        r = self.rig
+        try:
+            if not self.leave_on:
+                r.init_slm()
+        finally:
+            r.slm.close()
+            r.spec.close()

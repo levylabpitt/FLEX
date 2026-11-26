@@ -15,7 +15,9 @@ from PySide6.QtWidgets import (QCheckBox, QFormLayout, QGridLayout, QGroupBox, Q
 
 from ...analysis import C_NM_FS, spectrum_stats
 from ..system import System, session_dir
-from ..widgets import PEN, TRACE_COLORS, combo, dspin, ispin, stripe_plot
+from .. import theme
+from ..widgets import (PEN, TRACE_COLORS, add_legend, combo, dspin, ispin, muted, plots_and_controls,
+                       primary, side_panel, stripe_plot)
 
 log = logging.getLogger("pulseshaping")
 
@@ -33,12 +35,12 @@ class SpectrumTab(QWidget):
 
         # -- plot
         self.plot, self.top = stripe_plot()
-        self.plot.addLegend(offset=(-10, 10))
+        add_legend(self.plot)
         self.curve = self.plot.plot(pen=PEN["live"], name="live")
         self.ref_curve = self.plot.plot(pen=PEN["ref"], name="reference")
-        self.sat_text = pg.TextItem("", color="#d1342f", anchor=(0, 0))
+        self.sat_text = pg.TextItem("", color=theme.ERROR, anchor=(0, 0))
         self.plot.addItem(self.sat_text, ignoreBounds=True)
-        self.fwhm_region = pg.LinearRegionItem(movable=False, brush=pg.mkBrush(31, 119, 180, 25),
+        self.fwhm_region = pg.LinearRegionItem(movable=False, brush=pg.mkBrush(*theme.COLOR["region"]),
                                                pen=pg.mkPen(None))
         self.plot.addItem(self.fwhm_region)
 
@@ -59,7 +61,7 @@ class SpectrumTab(QWidget):
         self.dark_btn = QPushButton("Capture background")
         self.dark_btn.setToolTip("Block the beam first. Subtracted from all spectra (on top of the CCD dark level).")
         self.dark_clear = QPushButton("Clear")
-        self.ref_btn = QPushButton("Capture reference")
+        self.ref_btn = primary(QPushButton("Capture reference"))
         self.ref_btn.setToolTip("The unshaped spectrum; used for transmission view and shaping previews.")
         self.show_ref = QCheckBox("Show reference")
         self.show_ref.setChecked(True)
@@ -69,8 +71,7 @@ class SpectrumTab(QWidget):
         g.addWidget(self.dark_clear, 0, 1)
         g.addWidget(self.ref_btn, 1, 0)
         g.addWidget(self.show_ref, 1, 1)
-        self.bg_label = QLabel("No background · no reference")
-        self.bg_label.setWordWrap(True)
+        self.bg_label = muted("No background · no reference")
         g.addWidget(self.bg_label, 2, 0, 1, 2)
 
         # -- display
@@ -95,7 +96,7 @@ class SpectrumTab(QWidget):
         self.freeze_btn = QPushButton("Freeze trace")
         self.clear_btn = QPushButton("Clear traces")
         self.trace_list = QListWidget()
-        self.trace_list.setMaximumHeight(90)
+        self.trace_list.setMaximumHeight(110)
         self.save_btn = QPushButton("Save spectrum")
         tr = QGroupBox("Traces")
         g2 = QGridLayout(tr)
@@ -104,16 +105,9 @@ class SpectrumTab(QWidget):
         g2.addWidget(self.trace_list, 1, 0, 1, 2)
         g2.addWidget(self.save_btn, 2, 0, 1, 2)
 
-        side = QVBoxLayout()
-        for w in (acq, bg, disp, st, tr):
-            side.addWidget(w)
-        side.addStretch(1)
-        sidew = QWidget()
-        sidew.setLayout(side)
-        sidew.setFixedWidth(300)
         lay = QHBoxLayout(self)
-        lay.addWidget(self.plot, 1)
-        lay.addWidget(sidew)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.addWidget(plots_and_controls(self.plot, side_panel(acq, bg, disp, st, tr), 360))
 
         # -- wiring
         self.live_btn.toggled.connect(self._toggle_live)

@@ -18,7 +18,9 @@ from ...routines.shaping import run_shape
 from ...shapes import PRESETS, SLOPE_WARN, PhaseSpec, ShapeSpec, design, time_window_fs
 from ...slm.dualmask import N_PIXELS, shape_to_levels
 from ..system import DATA_DIR, System, session_dir
-from ..widgets import PEN, combo, dspin, ispin, stripe_plot
+from .. import theme
+from ..widgets import (PEN, add_legend, combo, dspin, ispin, make_plot, muted, plots_and_controls, primary,
+                       side_panel, stripe_plot, warn_label)
 
 log = logging.getLogger("pulseshaping")
 SHAPES_DIR = DATA_DIR / "shapes"
@@ -38,46 +40,36 @@ class ShapingTab(QWidget):
         # -- plots
         self.plots = QTabWidget()
         self.spec_plot, self.spec_top = stripe_plot()
-        self.spec_plot.addLegend(offset=(-10, 10))
+        add_legend(self.spec_plot)
         self.c_ref = self.spec_plot.plot(pen=PEN["ref"], name="input (reference)")
         self.c_pred = self.spec_plot.plot(pen=PEN["pred"], name="predicted")
         self.c_target = self.spec_plot.plot(pen=PEN["target"], name="target")
         self.c_meas = self.spec_plot.plot(pen=PEN["meas"], name="measured")
-        self.band_region = pg.LinearRegionItem(brush=pg.mkBrush(44, 160, 44, 20))
+        self.band_region = pg.LinearRegionItem(brush=pg.mkBrush(*theme.COLOR["band"]),
+                                               pen=pg.mkPen(theme.COLOR["pred"], width=1))
         self.spec_plot.addItem(self.band_region)
         self.plots.addTab(self.spec_plot, "Spectrum")
 
         self.phase_plot, self.phase_top = stripe_plot(ylabel="Phase (rad)")
-        self.c_phase = self.phase_plot.plot(pen=pg.mkPen("#9467bd", width=1.5))
-        self.c_slope = self.phase_plot.plot(pen=None, symbol="o", symbolSize=5, symbolBrush="#d62728",
+        self.c_phase = self.phase_plot.plot(pen=PEN["phase"])
+        self.c_slope = self.phase_plot.plot(pen=None, symbol="o", symbolSize=5, symbolBrush=theme.ERROR,
                                             symbolPen=None)
         self.plots.addTab(self.phase_plot, "Phase")
 
-        self.time_plot = pg.PlotWidget()
-        self.time_plot.addLegend(offset=(-10, 10))
-        self.time_plot.setLabel("bottom", "Time (fs)")
-        self.time_plot.setLabel("left", "Intensity (norm. to input peak)")
-        self.time_plot.showGrid(x=True, y=True, alpha=0.2)
+        self.time_plot = make_plot("Assumes the input pulse has flat spectral phase", "Time (fs)",
+                                   "Intensity (norm. to input peak)")
         self.t_in = self.time_plot.plot(pen=PEN["ref"], name="input, flat phase")
         self.t_pred = self.time_plot.plot(pen=PEN["pred"], name="shaped (predicted)")
         self.t_meas = self.time_plot.plot(pen=PEN["meas"], name="shaped (measured |E|, target phase)")
-        self.time_plot.setTitle("Assumes the input pulse has flat spectral phase", size="9pt", color="#b36b00")
         self.plots.addTab(self.time_plot, "Time")
 
-        self.lv_plot = pg.PlotWidget()
-        self.lv_plot.addLegend(offset=(-10, 10))
-        self.lv_plot.setLabel("bottom", "Stripe")
-        self.lv_plot.setLabel("left", "Level")
-        self.lv_plot.showGrid(x=True, y=True, alpha=0.2)
+        self.lv_plot = make_plot("", "Stripe", "Level")
         self.l_a = self.lv_plot.plot(pen=PEN["a"], name="A (to send)", stepMode="center")
         self.l_b = self.lv_plot.plot(pen=PEN["b"], name="B (to send)", stepMode="center")
         self.plots.addTab(self.lv_plot, "SLM levels")
 
-        self.conv_plot = pg.PlotWidget()
-        self.conv_plot.setLabel("bottom", "Iteration")
-        self.conv_plot.setLabel("left", "rms error (fraction of target peak)")
-        self.conv_plot.showGrid(x=True, y=True, alpha=0.2)
-        self.c_conv = self.conv_plot.plot(pen=PEN["meas"], symbol="o", symbolBrush="#d62728")
+        self.conv_plot = make_plot("", "Iteration", "rms error (fraction of target peak)", legend=False)
+        self.c_conv = self.conv_plot.plot(pen=PEN["meas"], symbol="o", symbolBrush=theme.COLOR["meas"])
         self.plots.addTab(self.conv_plot, "Convergence")
 
         # -- band
@@ -103,9 +95,7 @@ class ShapingTab(QWidget):
         self.params_box = QWidget()
         self.params_form = QFormLayout(self.params_box)
         self.params_form.setContentsMargins(0, 0, 0, 0)
-        self.preset_help = QLabel("")
-        self.preset_help.setWordWrap(True)
-        self.preset_help.setStyleSheet("color:#666")
+        self.preset_help = muted("")
         amp = QGroupBox("Amplitude")
         f2 = QFormLayout(amp)
         f2.addRow("Mode", self.mode)
@@ -123,8 +113,7 @@ class ShapingTab(QWidget):
         self.sine_ph = dspin(-6.3, 6.3, 0, 0.1, 2, "rad")
         self.phase_formula = QLineEdit()
         self.phase_formula.setPlaceholderText("extra phase(w, wl, x), e.g. pi*(wl>800)")
-        self.phase_info = QLabel("")
-        self.phase_info.setWordWrap(True)
+        self.phase_info = muted("")
         ph = QGroupBox("Phase")
         f3 = QFormLayout(ph)
         for lbl, w in (("λ₀", self.lam0), ("GDD", self.gdd), ("TOD", self.tod), ("FOD", self.fod),
@@ -136,7 +125,7 @@ class ShapingTab(QWidget):
         # -- actions
         self.input_btn = QPushButton("Measure input (unshaped)")
         self.input_btn.setToolTip("Sets the reference: amplitude 1, flat phase through the calibration.")
-        self.apply_btn = QPushButton("Apply (open loop)")
+        self.apply_btn = primary(QPushButton("Apply (open loop)"))
         self.opt_btn = QPushButton("Optimize (closed loop)")
         self.iters = ispin(1, 20, 3, suffix="iter")
         self.avg = ispin(1, 50, 3, suffix="avg")
@@ -159,28 +148,14 @@ class ShapingTab(QWidget):
         v.addLayout(r3)
         self.result = QLabel("")
         self.result.setWordWrap(True)
-        self.warn = QLabel("")
-        self.warn.setWordWrap(True)
-        self.warn.setStyleSheet("color:#b36b00")
+        self.warn = warn_label()
         v.addWidget(self.warn)
         v.addWidget(self.result)
         self.hw_controls = [self.input_btn, self.apply_btn, self.opt_btn, self.flat_btn]
 
-        side = QVBoxLayout()
-        for w in (band, amp, ph, act):
-            side.addWidget(w)
-        side.addStretch(1)
-        inner = QWidget()
-        inner.setLayout(side)
-        scroll = QScrollArea()
-        scroll.setWidget(inner)
-        scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(330)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-
         lay = QHBoxLayout(self)
-        lay.addWidget(self.plots, 1)
-        lay.addWidget(scroll)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.addWidget(plots_and_controls(self.plots, side_panel(act, band, amp, ph, min_chars=38), 400))
 
         # -- wiring
         self._timer = QTimer(self)

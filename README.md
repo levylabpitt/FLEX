@@ -13,8 +13,10 @@ uv run pulseshaping-gui          # real instruments
 uv run pulseshaping-gui --sim    # simulated spectrometer + SLM (no hardware needed)
 ```
 
-- **Header**: spectrometer, SLM (temperatures, voltage modes, 30 min warm-up) and active calibration
-  (warns when the SLM temperature moved > 1 °C since calibrating). Running jobs show progress + Cancel.
+- **Status strip** (tab-bar corner): spectrometer, SLM (temperature, voltage modes, 30 min warm-up) and active
+  calibration (amber when the SLM temperature moved > 1 °C since calibrating); click it for the
+  **Status & Log** tab (details, connect/disconnect, full log). Running jobs show in the bottom bar with Cancel.
+- Dark theme throughout (`gui/theme.py`); plot/control splitters are draggable.
 - **Spectrum**: live view, exposure/auto-exposure, background and reference capture, transmission view,
   nm/THz axis with SLM stripe numbers on top, FWHM/1/e²/FWTM/transform-limit readout, frozen traces, save.
 - **SLM**: drive levels and predicted |E|²/phase, whole mask, single stripe, moving block for alignment,

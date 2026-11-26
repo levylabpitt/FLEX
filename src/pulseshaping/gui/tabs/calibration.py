@@ -18,19 +18,16 @@ from ...routines.calibration import phase_calibration, polarizer_check, stripe_m
 from ...slm import CAL_DIR
 from ...slm.dualmask import N_PIXELS, PixelMap, StripeCalibration
 from ..system import DATA_DIR, System, session_dir
-from ..widgets import PEN, TRACE_COLORS, combo, dspin, ispin, stripe_plot
+from .. import theme
+from ..widgets import (PEN, TRACE_COLORS, add_legend, combo, dspin, ispin, make_plot, muted, plots_and_controls,
+                       primary, side_panel, stripe_plot, warn_label)
 
 log = logging.getLogger("pulseshaping")
 HISTORY = CAL_DIR / "history"
 
 
 def _plot(title, xlabel, ylabel):
-    p = pg.PlotWidget(title=title)
-    p.setLabel("bottom", xlabel)
-    p.setLabel("left", ylabel)
-    p.showGrid(x=True, y=True, alpha=0.2)
-    p.addLegend(offset=(-10, 10))
-    return p
+    return make_plot(title, xlabel, ylabel)
 
 
 class CalibrationTab(QWidget):
@@ -50,7 +47,7 @@ class CalibrationTab(QWidget):
         self.eq_plot = _plot("Equal levels A = B (expect T ≈ 1)", "Wavelength (nm)", "T")
         self.eq_plot.setYRange(0.5, 1.3)
         self.ext_plot = _plot("Extinction: A = 4095, B swept", "B level", "mean T")
-        self.ext_curve = self.ext_plot.plot(pen=PEN["meas"], symbol="o", symbolSize=5, symbolBrush="#d62728")
+        self.ext_curve = self.ext_plot.plot(pen=PEN["meas"], symbol="o", symbolSize=5, symbolBrush=theme.COLOR["meas"])
         v.addWidget(self.eq_plot)
         v.addWidget(self.ext_plot)
         self.plots.addTab(chk, "1 · Checks")
@@ -58,9 +55,9 @@ class CalibrationTab(QWidget):
         mp = QWidget()
         v2 = QVBoxLayout(mp)
         self.map_plot = _plot("Stripe → wavelength", "Stripe", "Wavelength (nm)")
-        self.map_pts = self.map_plot.plot(pen=None, symbol="o", symbolBrush="#1f77b4", name="dips")
+        self.map_pts = self.map_plot.plot(pen=None, symbol="o", symbolBrush=theme.COLOR["live"], name="dips")
         self.map_fit = self.map_plot.plot(pen=PEN["meas"], name="fit")
-        self.map_old = self.map_plot.plot(pen=pg.mkPen("#8c8c8c", style=Qt.DashLine), name="active map")
+        self.map_old = self.map_plot.plot(pen=pg.mkPen(theme.COLOR["ref"], style=Qt.DashLine), name="active map")
         self.dip_plot, self.dip_top = stripe_plot("Latest block (transmission)", "T")
         self.dip_curve = self.dip_plot.plot(pen=PEN["live"])
         v2.addWidget(self.map_plot)
@@ -73,9 +70,7 @@ class CalibrationTab(QWidget):
         row = QHBoxLayout()
         cmap = pg.colormap.get("viridis")
         for m in "AB":
-            p = pg.PlotWidget(title=f"Mask {m}: T(level, λ)")
-            p.setLabel("bottom", "Wavelength (nm)")
-            p.setLabel("left", "Sweep index (level ↑)")
+            p = make_plot(f"Mask {m}: T(level, λ)", "Wavelength (nm)", "Sweep index (level ↑)", legend=False)
             p.invertY(True)
             img = pg.ImageItem()
             img.setColorMap(cmap)
@@ -84,8 +79,8 @@ class CalibrationTab(QWidget):
             row.addWidget(p)
         v3.addLayout(row, 2)
         self.fit_plot = _plot("Fit quality and coverage", "Stripe", "fit rms (T)")
-        self.fit_a = self.fit_plot.plot(pen=None, symbol="o", symbolSize=4, symbolBrush="#1f77b4", name="mask A")
-        self.fit_b = self.fit_plot.plot(pen=None, symbol="o", symbolSize=4, symbolBrush="#ff7f0e", name="mask B")
+        self.fit_a = self.fit_plot.plot(pen=None, symbol="o", symbolSize=4, symbolBrush=theme.COLOR["a"], name="mask A")
+        self.fit_b = self.fit_plot.plot(pen=None, symbol="o", symbolSize=4, symbolBrush=theme.COLOR["b"], name="mask B")
         v3.addWidget(self.fit_plot, 1)
         self.plots.addTab(ph, "3 · Phase")
 
@@ -103,7 +98,7 @@ class CalibrationTab(QWidget):
         # -- controls
         self.chk_avg = ispin(1, 50, 3, suffix="avg")
         self.chk_btn = QPushButton("Run checks")
-        self.chk_res = QLabel("Polarizer check (equal levels) and extinction ratio.")
+        self.chk_res = muted("Polarizer check (equal levels) and extinction ratio.")
         self.chk_res.setWordWrap(True)
         g1 = QGroupBox("1 · Checks")
         f1 = QFormLayout(g1)
@@ -116,7 +111,7 @@ class CalibrationTab(QWidget):
         self.map_btn = QPushButton("Run stripe map")
         self.map_accept = QPushButton("Accept && activate")
         self.map_accept.setEnabled(False)
-        self.map_res = QLabel("")
+        self.map_res = muted("")
         self.map_res.setWordWrap(True)
         g2 = QGroupBox("2 · Stripe map")
         f2 = QFormLayout(g2)
@@ -133,14 +128,12 @@ class CalibrationTab(QWidget):
         self.ph_step = dspin(0.03, 0.5, 0.12, 0.01, 2, "rad")
         self.ph_step.setToolTip("Phase step (at 633 nm) between sweep levels; smaller = more levels, slower.")
         self.ph_avg = ispin(1, 50, 3, suffix="avg")
-        self.ph_btn = QPushButton("Run phase calibration")
+        self.ph_btn = primary(QPushButton("Run phase calibration"))
         self.ph_accept = QPushButton("Accept && activate")
         self.ph_accept.setEnabled(False)
-        self.ph_res = QLabel("")
+        self.ph_res = muted("")
         self.ph_res.setWordWrap(True)
-        self.warm_note = QLabel("")
-        self.warm_note.setWordWrap(True)
-        self.warm_note.setStyleSheet("color:#b36b00")
+        self.warm_note = warn_label()
         g3 = QGroupBox("3 · Phase calibration")
         f3 = QFormLayout(g3)
         f3.addRow("Voltage mode", self.ph_mode)
@@ -153,7 +146,7 @@ class CalibrationTab(QWidget):
         f3.addRow(self.ph_res)
 
         self.ver_btn = QPushButton("Verify active calibration")
-        self.ver_res = QLabel("")
+        self.ver_res = muted("")
         self.ver_res.setWordWrap(True)
         self.ver_res.setTextFormat(Qt.RichText)
         g4 = QGroupBox("4 · Verify")
@@ -175,20 +168,9 @@ class CalibrationTab(QWidget):
             r5.addWidget(w)
         v5.addLayout(r5)
 
-        side = QVBoxLayout()
-        for w in (g1, g2, g3, g4, g5):
-            side.addWidget(w)
-        side.addStretch(1)
-        inner = QWidget()
-        inner.setLayout(side)
-        scroll = QScrollArea()
-        scroll.setWidget(inner)
-        scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(330)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         lay = QHBoxLayout(self)
-        lay.addWidget(self.plots, 1)
-        lay.addWidget(scroll)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.addWidget(plots_and_controls(self.plots, side_panel(g1, g2, g3, g4, g5, min_chars=38), 400))
         self.hw_buttons = [self.chk_btn, self.map_btn, self.ph_btn, self.ver_btn]
 
         # -- wiring
@@ -218,10 +200,7 @@ class CalibrationTab(QWidget):
             b.setEnabled(ready)
         self.ph_btn.setEnabled(ready and self.sys.pixelmap is not None)
         self.ver_btn.setEnabled(ready and self.sys.cal is not None and self.sys.pixelmap is not None)
-        mins = None
-        header = getattr(self.window(), "header", None)
-        if header is not None and header._slm_since is not None:
-            mins = (datetime.now() - header._slm_since).total_seconds() / 60
+        mins = self.sys.slm_minutes()
         self.warm_note.setText(f"SLM on for {mins:.0f} min: wait for 30 min warm-up for a stable calibration."
                                if mins is not None and mins < 30 else "")
 
@@ -259,7 +238,7 @@ class CalibrationTab(QWidget):
             c, dip, depth, wl, r = payload
             self._map_rows.append((c, dip, depth))
             pts = np.array(self._map_rows)
-            self.map_pts.setData(pts[:, 0], pts[:, 1], symbolBrush=[pg.mkBrush("#1f77b4" if d > 0.2 else "#cccccc")
+            self.map_pts.setData(pts[:, 0], pts[:, 1], symbolBrush=[pg.mkBrush(theme.COLOR["live"] if d > 0.2 else theme.OFF)
                                                                      for d in pts[:, 2]])
             self.dip_curve.setData(wl, r)
         elif name == "phasecal_row":
@@ -288,7 +267,7 @@ class CalibrationTab(QWidget):
     def _run_checks(self) -> None:
         self.plots.setCurrentIndex(0)
         self.eq_plot.clear()
-        self.eq_plot.addLegend(offset=(-10, 10))
+        add_legend(self.eq_plot)
         self.ext_curve.setData([], [])
         avg = self.chk_avg.value()
 
@@ -315,7 +294,7 @@ class CalibrationTab(QWidget):
         self.pending_map = r
         pm = r["pixelmap"]
         self.map_fit.setData(np.arange(N_PIXELS), pm.wavelength())
-        self.map_pts.setData(r["centres"], r["dips"], symbolBrush="#1f77b4")
+        self.map_pts.setData(r["centres"], r["dips"], symbolBrush=theme.COLOR["live"])
         swl = pm.wavelength()
         diff = ""
         if self.sys.pixelmap is not None:
@@ -398,7 +377,7 @@ class CalibrationTab(QWidget):
     def _run_verify(self) -> None:
         self.plots.setCurrentIndex(3)
         self.ver_plot.clear()
-        self.ver_plot.addLegend(offset=(-10, 10))
+        add_legend(self.ver_plot)
         self._ver_n = 0
 
         def done(r):

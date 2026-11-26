@@ -14,9 +14,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 if sys.platform == "win32":
     os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
 
-import pyqtgraph as pg
 from PySide6.QtWidgets import QApplication
 
+from pulseshaping.gui import theme
 from pulseshaping.gui.app import MainWindow
 
 
@@ -39,9 +39,8 @@ def main():
     out = Path(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else \
         Path(__file__).resolve().parents[1] / "data" / "gui_smoke"
     out.mkdir(parents=True, exist_ok=True)
-    pg.setConfigOptions(antialias=True, background="w", foreground="k")
     app = QApplication(sys.argv[:1])
-    app.setStyle("Fusion")
+    theme.apply(app)
     win = MainWindow(sim=True)
     win.resize(1500, 950)
     win.show()
@@ -54,7 +53,7 @@ def main():
     for i in range(win.tabs.count()):
         win.tabs.setCurrentIndex(i)
         pump(app, 0.8)
-        name = win.tabs.tabText(i).lower()
+        name = "".join(c for c in win.tabs.tabText(i).lower() if c.isalnum())
         win.grab().save(str(out / f"tab_{i}_{name}.png"))
     print("log:\n" + win.log_panel.toPlainText())
     win.sys.shutdown(reset_slm=True)

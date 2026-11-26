@@ -252,6 +252,7 @@ class System(QObject):
         self.pixelmap_path: Path | None = None
         self._callbacks: dict[int, Job] = {}
         self._running: set[int] = set()
+        self.slm_since: datetime | None = None
 
         self.hw.spectrum.connect(self._on_spectrum)
         self.hw.state.connect(self._on_state)
@@ -372,8 +373,16 @@ class System(QObject):
         self.spectrum.emit(wl, s)
 
     def _on_state(self, st: dict) -> None:
+        if st.get("slm") and self.slm_since is None:
+            self.slm_since = datetime.now()
+        elif not st.get("slm"):
+            self.slm_since = None
         self.state = st
         self.state_changed.emit(st)
+
+    def slm_minutes(self) -> float | None:
+        """Minutes since the SLM was connected in this session (warm-up indicator)."""
+        return None if self.slm_since is None else (datetime.now() - self.slm_since).total_seconds() / 60
 
     def shutdown(self, reset_slm: bool) -> None:
         def fn(hw, ctx):

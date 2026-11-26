@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
 
 from ...slm.dualmask import MAX_LEVEL, N_PIXELS, masks_to_field
 from ..system import System
-from ..widgets import PEN, combo, ispin, stripe_plot
+from .. import theme
+from ..widgets import PEN, combo, ispin, make_plot, muted, note_item, plots_and_controls, side_panel, stripe_plot
 
 log = logging.getLogger("pulseshaping")
 
@@ -25,25 +26,18 @@ class SLMTab(QWidget):
         self._x = stripes
 
         # -- plots
-        self.levels_plot = pg.PlotWidget(title="Drive levels")
-        self.levels_plot.addLegend(offset=(-10, 10))
-        self.levels_plot.setLabel("bottom", "Stripe")
-        self.levels_plot.setLabel("left", "Level")
+        self.levels_plot = make_plot("Drive levels", "Stripe", "Level")
         self.levels_plot.setYRange(0, MAX_LEVEL * 1.05)
-        self.levels_plot.showGrid(x=True, y=True, alpha=0.2)
         self.curve_a = self.levels_plot.plot(pen=PEN["a"], name="mask A", stepMode="center")
         self.curve_b = self.levels_plot.plot(pen=PEN["b"], name="mask B", stepMode="center")
-        self.lit_region = pg.LinearRegionItem(movable=False, brush=pg.mkBrush(0, 0, 0, 12), pen=pg.mkPen(None))
+        self.lit_region = pg.LinearRegionItem(movable=False, brush=pg.mkBrush(*theme.COLOR["region"]), pen=pg.mkPen(None))
         self.levels_plot.addItem(self.lit_region)
 
-        self.pred_plot = pg.PlotWidget(title="Predicted from calibration")
-        self.pred_plot.addLegend(offset=(-10, 10))
-        self.pred_plot.setLabel("bottom", "Stripe")
-        self.pred_plot.showGrid(x=True, y=True, alpha=0.2)
+        self.pred_plot = make_plot("Predicted from calibration", "Stripe")
         self.pred_plot.setXLink(self.levels_plot)
-        self.curve_T = self.pred_plot.plot(pen=pg.mkPen("#2ca02c", width=1.3), name="|E|² (transmission)")
-        self.curve_ph = self.pred_plot.plot(pen=pg.mkPen("#9467bd", width=1), name="phase / 2π (wrapped)")
-        self.pred_note = pg.TextItem("", color="#b36b00", anchor=(0, 0))
+        self.curve_T = self.pred_plot.plot(pen=PEN["pred"], name="|E|² (transmission)")
+        self.curve_ph = self.pred_plot.plot(pen=PEN["phase"], name="phase / 2π (wrapped)")
+        self.pred_note = note_item()
         self.pred_plot.addItem(self.pred_note, ignoreBounds=True)
 
         self.live_plot, self.live_top = stripe_plot("Live spectrum")
@@ -123,21 +117,12 @@ class SLMTab(QWidget):
         for w in (self.transparent_btn, self.zero_btn, self.init_btn):
             v.addWidget(w)
 
-        self.readout = QLabel("")
-        self.readout.setWordWrap(True)
+        self.readout = muted("")
 
-        side = QVBoxLayout()
-        for w in (modes, whole, stripe, block, quick, self.readout):
-            side.addWidget(w)
-        side.addStretch(1)
-        sidew = QWidget()
-        sidew.setLayout(side)
-        sidew.setFixedWidth(300)
         self.controls = [modes, whole, stripe, block, quick]
-
         lay = QHBoxLayout(self)
-        lay.addWidget(split, 1)
-        lay.addWidget(sidew)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.addWidget(plots_and_controls(split, side_panel(modes, whole, stripe, block, quick, self.readout), 360))
 
         # -- wiring
         self.whole_slider.valueChanged.connect(self.whole_level.setValue)

@@ -116,7 +116,8 @@ class Header(QWidget):
             self.spec_row.set("error" if err else ("ok" if st.get("live") else "busy"),
                               text + (f"  ·  {err}" if err else ""), "Disconnect")
         else:
-            self.spec_row.set("error" if st.get("spec_error") else "off", "not connected", "Connect")
+            err = st.get("spec_error")
+            self.spec_row.set("error" if err else "off", "not connected" + (f"  ·  {err}" if err else ""), "Connect")
         # SLM
         if st.get("slm"):
             if self._slm_since is None:
@@ -132,7 +133,8 @@ class Header(QWidget):
                              text + (f"  ·  {err}" if err else ""), "Disconnect")
         else:
             self._slm_since = None
-            self.slm_row.set("error" if st.get("slm_error") else "off", "not connected", "Connect")
+            err = st.get("slm_error")
+            self.slm_row.set("error" if err else "off", "not connected" + (f"  ·  {err}" if err else ""), "Connect")
         # calibration
         cal, pm = self.sys.cal, self.sys.pixelmap
         if cal is None or pm is None:

@@ -163,6 +163,13 @@ class HardwareThread(QThread):
         return self.world
 
     def connect_spec(self, exposure_ms: float) -> dict:
+        try:
+            return self._connect_spec(exposure_ms)
+        except Exception as e:
+            self._error["spec"] = f"{type(e).__name__}: {e}"
+            raise
+
+    def _connect_spec(self, exposure_ms: float) -> dict:
         if self.sim:
             from ..sim import SimSpectrometer
             spec = SimSpectrometer(self._world(), exposure_ms=exposure_ms)
@@ -184,6 +191,13 @@ class HardwareThread(QThread):
                 self.rig.spec = None
 
     def connect_slm(self, initialize: bool) -> dict:
+        try:
+            return self._connect_slm(initialize)
+        except Exception as e:
+            self._error["slm"] = f"{type(e).__name__}: {e}"
+            raise
+
+    def _connect_slm(self, initialize: bool) -> dict:
         if self.sim:
             from ..sim import SimSLM
             slm = SimSLM(self._world(), initialize=initialize)

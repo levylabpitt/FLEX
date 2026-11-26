@@ -4,59 +4,76 @@
 
     input -> polarizer -> grating -> OAPM -> SLM (Jenoptik SLM-S640d) -> OAPM -> grating -> polarizer -> ASEQ spectrometer
 
+Polarizers parallel (both horizontal); the SLM's two masks sit at ±45°.
+
+## GUI
+
+```
+uv run pulseshaping-gui          # real instruments
+uv run pulseshaping-gui --sim    # simulated spectrometer + SLM (no hardware needed)
+```
+
+- **Header**: spectrometer, SLM (temperatures, voltage modes, 30 min warm-up) and active calibration
+  (warns when the SLM temperature moved > 1 °C since calibrating). Running jobs show progress + Cancel.
+- **Spectrum**: live view, exposure/auto-exposure, background and reference capture, transmission view,
+  nm/THz axis with SLM stripe numbers on top, FWHM/1/e²/FWTM/transform-limit readout, frozen traces, save.
+- **SLM**: drive levels and predicted |E|²/phase, whole mask, single stripe, moving block for alignment,
+  voltage modes, init.
+- **Calibration**: 1 checks (equal-level and extinction) · 2 stripe map · 3 per-stripe phase calibration
+  (threshold sets the wavelength coverage) · 4 verify · library of calibrations (activate / make default).
+- **Shaping**: band, amplitude presets (Gaussian, super-Gaussian, sine, notch, ramp, demo shape, formula)
+  as a transmission mask or as an output-spectrum target, phase (GDD/TOD/FOD, sine phase, formula) with a
+  stripe-slope check, preview (spectrum, phase, time, SLM levels), Apply or closed-loop Optimize, save/load shapes.
+
+Everything is logged to the panel and to `data/<date>/session_*.log`; measurements and applied shapes are
+saved to `data/<date>/`. Simulator calibrations go to `data/sim_calibration/`, never to `calibration/`.
+
 ## Layout
 
 - `src/pulseshaping/spectrometer/` – ASEQ CCD spectrometer driver (ctypes over the vendor `libspectr` DLL, USB HID).
-- `src/pulseshaping/slm/` – Jenoptik SLM-S640d:
-  - `jenoptik.py` – `JenoptikSLM` driver. Jenoptik's `slms.dll` is 32-bit only, so it runs in a
-    32-bit Python helper (`_slms_server.py`) that the driver starts automatically.
-  - `dualmask.py` – (amplitude, phase) <-> mask A/B drive levels; pixel->wavelength map;
-    phase calibration (`PhaseCalibration.from_factory()` loads the 633 nm factory curves).
-- `scripts/` – bring-up and experiment scripts.
-- `Jenoptik__SLM/` – vendor CD contents (manual in `docs/`).
+- `src/pulseshaping/slm/` – Jenoptik SLM-S640d: `jenoptik.py` driver (vendor `slms.dll` is 32-bit only, so it
+  runs in a 32-bit Python helper, `_slms_server.py`, started automatically); `dualmask.py` (amplitude/phase <->
+  mask levels, stripe map, calibrations).
+- `src/pulseshaping/rig.py` – instrument-agnostic access (real or simulated) used by routines and the GUI.
+- `src/pulseshaping/routines/` – calibration and shaping routines shared by the GUI and the scripts.
+- `src/pulseshaping/shapes.py` – amplitude presets and phase specification (pure numpy).
+- `src/pulseshaping/sim.py` – simulated instruments.
+- `src/pulseshaping/gui/` – the GUI (PySide6 + pyqtgraph).
+- `scripts/` – command-line versions of the same steps.
+- `calibration/` – active calibrations (`pixelmap.json`, `phase_LO.npz`) and `history/`.
+- `Jenoptik__SLM/` – vendor CD contents (not in git; manual in `docs/`).
 
 ## Setup
 
 ```
 uv sync
 uv python install cpython-3.12-windows-x86    # 32-bit Python for the SLM DLL
-uv run scripts/test_spectrometer.py
-uv run scripts/test_spectrometer.py --live --exposure 20
-uv run python -m pulseshaping.slm.jenoptik     # SLM: connect, print version/temperature
 ```
-
-## Calibration (light through the shaper, parallel polarizers, SLM warmed up 30 min)
-
-```
-uv run scripts/system_test.py --block 8      # checks + stripe->wavelength map
-uv run scripts/calibrate_phase.py            # per-stripe phase curves, both masks (~6 min)
-```
-
-Results live in `calibration/` (`pixelmap.json`, `phase_LO.npz`); raw data and plots in `data/`.
-Using them:
-
-```python
-from pulseshaping.slm import CAL_DIR, JenoptikSLM, PixelMap, StripeCalibration, shape_to_levels
-pm = PixelMap.load(CAL_DIR / "pixelmap.json")
-cal = StripeCalibration.load(CAL_DIR / "phase_LO.npz")
-with JenoptikSLM() as slm:                              # init -> LO voltage mode
-    slm.set_levels(*shape_to_levels(amplitude, phase, pm, cal))   # 640-element arrays
-```
-
-## Amplitude-shaping demos (closed loop with the spectrometer, flat phase)
-
-```
-uv run scripts/amplitude_shape_demo.py                     # ramp | zero | Gaussian | zero | step + ramp
-uv run scripts/sine_shape_demo.py --periods 5 --depth 1    # sinusoidal spectrum
-```
-
-Both leave the shape on the SLM and open a plot; `--no-show` saves the plot and resets the SLM.
-Shared code: `src/pulseshaping/amplitude.py` (`shape_spectrum(target_fn)`, `plot_result`).
-
-Keep spectral phases smooth: stripe-to-stripe phase steps above ~0.5 rad diffract light out of
-the shaper (T drops to ~0.85 at ~1.5 rad/stripe).
 
 SLM USB driver: the SLM uses libusb-win32. Run `Jenoptik__SLM/Setup.exe` as administrator once
 (Ruby is optional), or install the libusb-win32 driver for the device with Zadig. Device Manager
-should then show "Jenoptik SLM-S". Let the SLM warm up 30 min before calibrating (retardance
-drifts ~0.6 %/°C).
+should then show "Jenoptik SLM-S".
+
+## Scripts (all accept `--sim`)
+
+```
+uv run scripts/test_spectrometer.py --live              # spectrometer only
+uv run scripts/system_test.py [--accept]                # checks + stripe map (--accept: new default map)
+uv run scripts/calibrate_phase.py [--threshold 5]       # per-stripe phase calibration + verification
+uv run scripts/amplitude_shape_demo.py                  # ramp | zero | Gaussian | zero | step + ramp
+uv run scripts/sine_shape_demo.py --periods 5           # sinusoidal spectrum
+uv run scripts/gui_smoke.py                             # headless GUI test in simulation (screenshots)
+```
+
+Calibrate with light through the shaper and the SLM warmed up 30 min (retardance drifts ~0.6 %/°C).
+
+Using a calibration from Python:
+
+```python
+from pulseshaping.rig import open_rig
+with open_rig() as rig:                                   # connects, loads calibration/, inits the SLM
+    rig.apply_shape(amplitude, phase)                     # 640-element arrays (0..1, rad)
+```
+
+Keep spectral phases smooth: stripe-to-stripe phase steps above ~0.5 rad diffract light out of
+the shaper (T drops to ~0.85 at ~1.5 rad/stripe).

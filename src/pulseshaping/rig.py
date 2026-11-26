@@ -25,6 +25,17 @@ class Cancelled(Exception):
     pass
 
 
+def stripe_bins(wl: np.ndarray, pixelmap: PixelMap) -> list[np.ndarray]:
+    """Spectrometer-pixel masks for each SLM stripe."""
+    swl = pixelmap.wavelength()
+    half = np.maximum(0.5 * np.abs(np.gradient(swl)), 0.25)
+    return [np.abs(wl - swl[j]) <= half[j] for j in range(N_PIXELS)]
+
+
+def bin_per_stripe(s: np.ndarray, bins: list[np.ndarray]) -> np.ndarray:
+    return np.array([s[b].mean() if b.any() else 0.0 for b in bins])
+
+
 @dataclass
 class Context:
     """Progress + cancellation hooks for long routines."""
@@ -84,14 +95,12 @@ class Rig:
         """Spectrometer-pixel masks for each SLM stripe (needs a pixel map)."""
         key = (tuple(self.pixelmap.coeffs), id(self.spec))
         if self._bins_key != key:
-            wl, swl = self.wavelength, self.pixelmap.wavelength()
-            half = np.maximum(0.5 * np.abs(np.gradient(swl)), 0.25)
-            self._bins = [np.abs(wl - swl[j]) <= half[j] for j in range(N_PIXELS)]
+            self._bins = stripe_bins(self.wavelength, self.pixelmap)
             self._bins_key = key
         return self._bins
 
     def per_stripe(self, s: np.ndarray) -> np.ndarray:
-        return np.array([s[b].mean() if b.any() else 0.0 for b in self.stripe_bins()])
+        return bin_per_stripe(s, self.stripe_bins())
 
     # -- SLM -----------------------------------------------------------------------
 

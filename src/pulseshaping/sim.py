@@ -31,6 +31,16 @@ FRAME_WORDS = 3694
 ACTIVE = slice(32, 3685)
 
 
+def true_stripe_wl() -> np.ndarray:
+    """The lab's measured stripe map (if present) shifted by 0.5 nm, else a linear default."""
+    from .slm import CAL_DIR
+    from .slm.dualmask import PixelMap
+    path = CAL_DIR / "pixelmap.json"
+    if path.exists():
+        return PixelMap.load(path).wavelength() + 0.5
+    return np.polynomial.polynomial.polyval(np.arange(N_PIXELS), TRUE_PIXELMAP)
+
+
 class SimWorld:
     def __init__(self, seed: int = 0):
         self.rng = np.random.default_rng(seed)
@@ -43,7 +53,7 @@ class SimWorld:
         env += 0.06 * np.exp(-0.5 * ((x - 695) / 6) ** 2)
         fine = np.convolve(self.rng.normal(0, 1, x.size + 40), np.ones(5) / 5, "same")[20:-20]
         self.source = 15000.0 * env * np.clip(1 + 0.12 * fine, 0.5, None)  # counts per ms
-        self.stripe_wl = np.polynomial.polynomial.polyval(np.arange(N_PIXELS), TRUE_PIXELMAP)
+        self.stripe_wl = true_stripe_wl()
         self.levels = {"A": np.zeros(N_PIXELS), "B": np.zeros(N_PIXELS)}
         self.high = {"A": False, "B": False}
         self.connected_slm = False
@@ -65,8 +75,11 @@ class SimWorld:
         """Per spectrometer pixel, for the current SLM state."""
         pa, pb = self.retardance("A"), self.retardance("B")
         t_stripe = (1 - EXTINCTION) * np.cos(0.5 * (pa - pb)) ** 2 + EXTINCTION
-        # steep phase steps diffract light out of the shaper
-        step = np.angle(np.exp(0.5j * np.diff(pa + pb)))
+        # steep steps in the transmitted field's phase diffract light out of the shaper
+        # (use arg E, not (pa+pb)/2: a 2pi wrap in one mask leaves E unchanged)
+        field = 0.5 * (np.exp(1j * pa) + np.exp(1j * pb))
+        step = np.angle(field[1:] * np.conj(field[:-1]))
+        step = np.where(np.abs(field[1:] * field[:-1]) > 1e-3, step, 0.0)
         loss = np.ones(N_PIXELS)
         loss[1:] *= 1 - 0.12 * np.clip(np.abs(step) / np.pi, 0, 1) ** 2
         loss[:-1] *= 1 - 0.12 * np.clip(np.abs(step) / np.pi, 0, 1) ** 2

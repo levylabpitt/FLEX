@@ -35,6 +35,7 @@ def wait_idle(app, win, timeout=600):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     out = Path(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else \
         Path(__file__).resolve().parents[1] / "data" / "gui_smoke"
     out.mkdir(parents=True, exist_ok=True)

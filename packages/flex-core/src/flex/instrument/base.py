@@ -225,4 +225,4 @@ class Instrument:
 #: (a raw command would pass under every limit declared on the driver's methods).
 _FRAMEWORK = (
     frozenset(name for name in vars(Instrument) if not name.startswith("_")) - {"idn"}
-) | {"call", "query", "write", "read"}
+) | {"call", "query", "write", "read", "add_sim_parameter"}

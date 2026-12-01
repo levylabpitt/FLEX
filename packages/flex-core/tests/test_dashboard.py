@@ -369,3 +369,37 @@ def test_the_opening_animation_plays_only_on_request(client):
     assert 'has("splash")' in page  # only when the app asks, with /?splash=1
     assert page.count('id=\\"splash\\"') == 1 and "<video" not in page  # drawn by the page, no media file
     assert client.get("/splash.mp4").status_code == 404
+
+
+def test_a_waiting_run_is_approved_or_rejected_from_the_dashboard(tmp_path, monkeypatch):
+    import time
+
+    from flex.host import Host
+    from flex.runner import RunClient
+
+    server = _free_block()
+    config = tmp_path / "flex.toml"
+    config.write_text(
+        "[data]\n" + f'root = "{tmp_path.as_posix()}"\n' + f"[server]\nport = {server}\n"
+        f"[runner]\nport = {server + 10}\n" + "[instruments.bench]\nsimulate = true\n", encoding="utf-8")
+    host = Host(config)
+    host.start()
+    client = TestClient(create_app(host), base_url="http://127.0.0.1")
+    try:
+        with RunClient(f"tcp://127.0.0.1:{server + 10}", timeout=3.0) as agent:
+            first = agent.submit("def run(station):\n    return {'ok': True}\n", origin="mcp")["id"]
+            second = agent.submit("def run(station):\n    return 1\n", origin="mcp")["id"]
+        assert client.get("/api/app").json()["pending"] == 2
+        shown = client.get(f"/api/runs/{first}").json()
+        assert shown["status"] == "pending" and "def run(station)" in shown["script"]
+
+        assert client.post(f"/api/runs/{second}/reject", json={"reason": "no"}).json()["status"] == "rejected"
+        assert client.post(f"/api/runs/{first}/approve", json={}).json()["status"] == "running"
+        deadline = time.monotonic() + 15
+        while client.get(f"/api/runs/{first}").json()["status"] == "running" and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert client.get(f"/api/runs/{first}").json()["result"] == {"ok": True}
+        assert client.get("/api/app").json()["pending"] == 0
+        assert client.post(f"/api/runs/{first}/approve", json={}).status_code == 409  # decided once
+    finally:
+        host.stop()

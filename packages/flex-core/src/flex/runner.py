@@ -23,6 +23,7 @@ import itertools
 import json
 import os
 import secrets
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -38,18 +39,18 @@ import zmq
 from flex.log import get_logger
 from flex.protocols.zmq import ZMQInstrument
 
-TERMINAL = ("done", "failed", "aborted", "interrupted")
+TERMINAL = ("done", "failed", "aborted", "interrupted", "rejected")
 _LEASE_TTL = 30.0  # seconds a station stays leased without a renewal
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, name TEXT, status TEXT, entry TEXT, params TEXT,
     source_hash TEXT, started REAL, finished REAL, error TEXT, result TEXT, dir TEXT,
-    experiments TEXT
+    experiments TEXT, origin TEXT
 )
 """
 _COLUMNS = ("id", "name", "status", "entry", "params", "source_hash", "started", "finished",
-            "error", "result", "dir", "experiments")
+            "error", "result", "dir", "experiments", "origin")
 
 #: The child's environment: the run it belongs to, and where to note the experiments it starts.
 RUN_ID_ENV, RUN_DIR_ENV = "FLEX_RUN_ID", "FLEX_RUN_DIR"
@@ -72,10 +73,16 @@ def note_experiment(experiment_id: str) -> str | None:
 
 class RunServer:
     def __init__(self, station: str, *, root: Path | str, port: int | None = None,
-                 abort_grace: float = 10.0, call_timeout: float = 120.0, token: str = ""):
+                 abort_grace: float = 10.0, call_timeout: float = 120.0, token: str = "",
+                 approval: tuple[str, ...] | list[str] = (), config: str | Path | None = None):
         """``station``: address of the station server the runs control. ``token``: the
-        ``[server] token`` shared by that server and this runner."""
+        ``[server] token`` shared by that server and this runner. ``approval``: the
+        origins (``"mcp"``) whose runs wait for a person's approval before they start."""
         self.station = station
+        self.approval = tuple(approval)
+        #: the flex.toml the scripts' own Experiments load, so that their records and data
+        #: land where this station's do (`flex serve --config ...`)
+        self.config = str(config) if config else ""
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.abort_grace = abort_grace
@@ -85,8 +92,10 @@ class RunServer:
         self.log = get_logger("runner")
         self._db = sqlite3.connect(self.root / "runs.db", check_same_thread=False)
         self._db.execute(_SCHEMA)
-        if "experiments" not in {row[1] for row in self._db.execute("PRAGMA table_info(runs)")}:
-            self._db.execute("ALTER TABLE runs ADD COLUMN experiments TEXT")  # a 2.0.0a1 runs.db
+        have = {row[1] for row in self._db.execute("PRAGMA table_info(runs)")}
+        for column in ("experiments", "origin"):  # a runs.db from an earlier version
+            if column not in have:
+                self._db.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")
         # a previous server died mid-run: the child may be gone, the record is not trustworthy
         self._db.execute("UPDATE runs SET status = 'interrupted', finished = ? WHERE status = 'running'", (time.time(),))
         self._db.commit()
@@ -164,6 +173,10 @@ class RunServer:
                 result = self._get(params["id"], int(params.get("since", 0)))
             elif method == "abort":
                 result = self._abort(params.get("id"))
+            elif method == "approve":
+                result = self._approve(params["id"])
+            elif method == "reject":
+                result = self._reject(params["id"], str(params.get("reason") or ""))
             else:
                 return self._error(req_id, -32601, f"Unknown method '{method}'")
             return json.dumps({"jsonrpc": "2.0", "id": req_id, "result": result}).encode()
@@ -175,18 +188,47 @@ class RunServer:
         return json.dumps({"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}).encode()
 
     def _submit(self, p: dict) -> dict:
-        if self._active:
-            raise RuntimeError(f"Busy: run {self._active['id']} is still running")
         source, entry = p["source"], p.get("entry") or "run"
         compile(source, "<submitted script>", "exec")  # fail fast on syntax errors
-        run_id, token = _new_id(), secrets.token_hex(8)
+        origin = str(p.get("origin") or "")
+        held = origin in self.approval
+        if not held and self._active:
+            raise RuntimeError(f"Busy: run {self._active['id']} is still running")
+        run_id = _new_id()
+        run_dir = self.root / run_id
+        run_dir.mkdir()
+        (run_dir / "script.py").write_text(source, encoding="utf-8")
+        self._db.execute(
+            "INSERT INTO runs (id, name, status, entry, params, source_hash, started, dir, origin) "
+            "VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
+            (run_id, p.get("name") or "", entry, json.dumps(p.get("params") or {}),
+             hashlib.sha256(source.encode()).hexdigest()[:16], time.time(), str(run_dir), origin),
+        )
+        self._db.commit()
+        if held:  # it starts when a person approves it
+            self.log.info("Run %s from %s is waiting for approval", run_id, origin)
+            self._publish("run.status", run=run_id, status="pending")
+            return self._record(run_id)
+        try:
+            self._start(run_id)
+        except Exception:  # nothing ran: leave no trace of it
+            self._db.execute("DELETE FROM runs WHERE id = ?", (run_id,))
+            self._db.commit()
+            shutil.rmtree(run_dir, ignore_errors=True)
+            raise
+        return self._record(run_id)
+
+    def _start(self, run_id: str) -> None:
+        """Take the station and start a submitted run's process."""
+        if self._active:
+            raise RuntimeError(f"Busy: run {self._active['id']} is still running")
+        rec = self._record(run_id)
+        run_dir = Path(rec["dir"])
+        token = secrets.token_hex(8)
         lease = self._take_lease(run_id, token)
         try:
-            run_dir = self.root / run_id
-            run_dir.mkdir()
-            (run_dir / "script.py").write_text(source, encoding="utf-8")
             (run_dir / "run.json").write_text(
-                json.dumps({"entry": entry, "params": p.get("params") or {}, "station": self.station,
+                json.dumps({"entry": rec["entry"], "params": rec["params"], "station": self.station,
                             "call_timeout": self.call_timeout, "lease": token}),
                 encoding="utf-8")
             with open(run_dir / "run.log", "wb") as logfile:
@@ -195,24 +237,50 @@ class RunServer:
                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                     env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8",
                          RUN_ID_ENV: run_id, RUN_DIR_ENV: str(run_dir),
-                         TOKEN_ENV: self.token},  # not written to the run folder
+                         TOKEN_ENV: self.token,  # not written to the run folder
+                         **({"FLEX_CONFIG": self.config} if self.config else {})},
                 )
         except Exception:
             self._drop_lease(lease, token, safe=False)  # nothing ran
             raise
-        self._db.execute(
-            "INSERT INTO runs VALUES (?, ?, 'running', ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL)",
-            (run_id, p.get("name") or "", entry, json.dumps(p.get("params") or {}),
-             hashlib.sha256(source.encode()).hexdigest()[:16], time.time(), str(run_dir)),
-        )
+        self._db.execute("UPDATE runs SET status = 'running', started = ? WHERE id = ?",
+                         (time.time(), run_id))
         self._db.commit()
-        self._active = {"id": run_id, "name": p.get("name") or "", "proc": proc, "dir": run_dir,
+        self._active = {"id": run_id, "name": rec["name"], "proc": proc, "dir": run_dir,
                         "offset": 0, "partial": b"",
                         "aborting": False, "kill_at": 0.0, "lease": lease, "token": token,
                         "renew_at": time.monotonic() + _LEASE_TTL / 3}
-        self.log.info("Run %s started (%s)", run_id, p.get("name") or entry)
+        self.log.info("Run %s started (%s)", run_id, rec["name"] or rec["entry"])
         self._publish("run.status", run=run_id, status="running")
+
+    # -- approval --------------------------------------------------------------
+    # Runs from the origins in ``approval`` wait as "pending" until a person approves
+    # them. The runner cannot tell a person from a program: what it guarantees is that
+    # such a run does not start by being submitted, only by a separate request.
+
+    def _waiting(self, run_id: str) -> dict:
+        rec = self._record(run_id)
+        if rec["status"] != "pending":
+            raise RuntimeError(f"Run {run_id} is {rec['status']}, not waiting for approval")
+        return rec
+
+    def _approve(self, run_id: str) -> dict:
+        self._waiting(run_id)
+        self._start(run_id)
         return self._record(run_id)
+
+    def _reject(self, run_id: str, reason: str = "") -> dict:
+        self._waiting(run_id)
+        self._db.execute("UPDATE runs SET status = 'rejected', finished = ?, error = ? WHERE id = ?",
+                         (time.time(), reason or "rejected", run_id))
+        self._db.commit()
+        self.log.info("Run %s rejected", run_id)
+        self._publish("run.status", run=run_id, status="rejected")
+        return self._record(run_id)
+
+    def pending(self) -> int:
+        """How many runs are waiting for approval."""
+        return self._db.execute("SELECT COUNT(*) FROM runs WHERE status = 'pending'").fetchone()[0]
 
     # -- the station lease ---------------------------------------------------
 
@@ -274,7 +342,9 @@ class RunServer:
         rec = self._record(run_id)
         path = Path(rec["dir"]) / "run.log"
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines() if path.exists() else []
-        rec.update(lines=len(lines), log=lines[since:])
+        script = Path(rec["dir"]) / "script.py"
+        rec.update(lines=len(lines), log=lines[since:],
+                   script=script.read_text(encoding="utf-8") if script.exists() else "")
         return rec
 
     # -- supervising the active run -----------------------------------------
@@ -351,9 +421,20 @@ class RunClient:
     def _call(self, method: str, **params):
         return self._link.call(method, {**params, "auth": self._token})
 
-    def submit(self, source: str, *, entry: str = "run", params: dict | None = None, name: str = "") -> dict:
-        """Run ``entry(station, **params)`` from the script text ``source``."""
-        return self._call("submit", source=source, entry=entry, params=params or {}, name=name)
+    def submit(self, source: str, *, entry: str = "run", params: dict | None = None, name: str = "",
+               origin: str = "") -> dict:
+        """Run ``entry(station, **params)`` from the script text ``source``. A run whose
+        ``origin`` needs approval comes back ``pending`` and starts when it is approved."""
+        return self._call("submit", source=source, entry=entry, params=params or {}, name=name,
+                          origin=origin)
+
+    def approve(self, run_id: str) -> dict:
+        """Start a run that is waiting for approval."""
+        return self._call("approve", id=run_id)
+
+    def reject(self, run_id: str, reason: str = "") -> dict:
+        """Refuse a run that is waiting for approval; it never starts."""
+        return self._call("reject", id=run_id, reason=reason)
 
     def runs(self, limit: int = 20) -> list[dict]:
         return self._call("runs", limit=limit)

@@ -43,6 +43,10 @@ class StationOp(BaseModel):
     address: str
 
 
+class Reason(BaseModel):
+    reason: str = ""
+
+
 class ParamOp(BaseModel):
     address: str
     instrument: str
@@ -341,6 +345,16 @@ def create_app(host: Host | None = None) -> FastAPI:
     @app.post("/api/runs/abort")
     def abort_run():
         return _runner(lambda c: c.abort())
+
+    @app.post("/api/runs/{run_id}/approve")
+    def approve_run(run_id: str):
+        """Start a run that is waiting for approval. This is the person's decision: nothing
+        but this page and `flex approve` asks for it."""
+        return _runner(lambda c: c.approve(run_id))
+
+    @app.post("/api/runs/{run_id}/reject")
+    def reject_run(run_id: str, body: Reason):
+        return _runner(lambda c: c.reject(run_id, body.reason))
 
     # -- frontend -----------------------------------------------------------
 

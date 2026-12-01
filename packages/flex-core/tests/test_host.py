@@ -49,7 +49,8 @@ def test_start_status_stop(config, tmp_path):
     path, server, runner = config
     host = Host(path)
     assert host.status() == {"station": False, "runner": False, "runner_enabled": True,
-                             "instruments": [], "failed": {}, "run": None, "error": None}
+                             "instruments": [], "failed": {}, "run": None, "pending": 0,
+                             "error": None}
     assert host.start() and host.start()  # a second start is a no-op
     try:
         status = host.status()

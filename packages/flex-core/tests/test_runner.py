@@ -288,3 +288,111 @@ def test_one_token_opens_both_the_station_and_the_runner(tmp_path):
         runner.stop()
         stations.stop()
         station.close()
+
+
+# -- approval --------------------------------------------------------------------
+
+
+@pytest.fixture
+def gated(tmp_path):
+    """A runner on which runs submitted by an AI agent ("mcp") wait for approval."""
+    sim = SimulatedInstrument("bench")
+    sim.add_sim_parameter("gate", unit="V")
+    station = Station({"bench": sim}, name="teststation")
+    stations = StationServer(station)
+    stations.start()
+    runner = RunServer(f"tcp://127.0.0.1:{stations.port}", root=tmp_path / "runs", approval=["mcp"])
+    runner.start()
+    client = RunClient(f"tcp://127.0.0.1:{runner.port}", timeout=3.0)
+    yield sim, runner, client
+    client.close()
+    runner.stop()
+    stations.stop()
+    station.close()
+
+
+SET_GATE = "def run(station, level=1.0):\n    station.bench.gate(level)\n    return {'gate': level}\n"
+
+
+def test_a_run_that_needs_approval_does_not_start_by_being_submitted(gated):
+    sim, runner, client = gated
+    rec = client.submit(SET_GATE, params={"level": 2.0}, name="set gate", origin="mcp")
+    assert rec["status"] == "pending" and rec["origin"] == "mcp"
+    time.sleep(0.6)
+    assert sim.values["gate"] == 0.0 and runner.active() is None and runner.pending() == 1
+    waiting = client.run(rec["id"])
+    assert waiting["status"] == "pending" and waiting["script"] == SET_GATE  # what is to be approved
+    assert waiting["params"] == {"level": 2.0}
+
+    assert client.approve(rec["id"])["status"] == "running"
+    done = client.wait(rec["id"])
+    assert done["status"] == "done" and done["result"] == {"gate": 2.0}
+    assert sim.values["gate"] == 2.0 and runner.pending() == 0
+
+
+def test_a_rejected_run_never_starts(gated):
+    sim, _, client = gated
+    rec = client.submit(SET_GATE, origin="mcp")
+    rejected = client.reject(rec["id"], "voltage too high for this sample")
+    assert rejected["status"] == "rejected" and rejected["error"] == "voltage too high for this sample"
+    assert client.wait(rec["id"])["status"] == "rejected"  # terminal: a waiting client is released
+    assert sim.values["gate"] == 0.0
+    for decide in (client.approve, client.reject):  # decided once
+        with pytest.raises(ZMQInstrumentError, match="not waiting for approval"):
+            decide(rec["id"])
+
+
+def test_other_origins_start_at_once_and_only_waiting_runs_can_be_approved(gated):
+    _, _, client = gated
+    rec = client.submit(SET_GATE, origin="cli")
+    assert rec["status"] == "running"
+    assert client.wait(rec["id"])["status"] == "done"
+    with pytest.raises(ZMQInstrumentError, match="is done, not waiting"):
+        client.approve(rec["id"])
+
+
+def test_a_waiting_run_does_not_block_others_and_is_refused_while_one_runs(gated):
+    _, _, client = gated
+    waiting = client.submit(SET_GATE, origin="mcp")
+    busy = client.submit(LONG.replace("station.bench.gate(0)", "pass"))  # a person's run goes ahead
+    _wait_for_line(client, busy["id"], "started")
+    with pytest.raises(ZMQInstrumentError, match="Busy"):
+        client.approve(waiting["id"])
+    assert client.run(waiting["id"])["status"] == "pending"  # still there to approve afterwards
+    client.abort()
+    client.wait(busy["id"])
+    assert client.wait(client.approve(waiting["id"])["id"])["status"] == "done"
+
+
+def test_waiting_runs_survive_a_restart(tmp_path):
+    first = RunServer("tcp://127.0.0.1:1", root=tmp_path / "runs", approval=["mcp"])
+    first.start()
+    with RunClient(f"tcp://127.0.0.1:{first.port}", timeout=3.0) as client:
+        rec = client.submit(SET_GATE, origin="mcp")
+    first.stop()
+    second = RunServer("tcp://127.0.0.1:1", root=tmp_path / "runs", approval=["mcp"])
+    try:
+        assert second._record(rec["id"])["status"] == "pending" and second.pending() == 1
+    finally:
+        second.stop()
+
+
+def test_a_run_loads_the_configuration_of_the_flex_that_runs_it(tmp_path, monkeypatch):
+    """`flex serve --config x.toml`: an Experiment inside a run records where x.toml says."""
+    config = tmp_path / "x.toml"
+    config.write_text("[lab]\nstation = \"from-x\"\n", encoding="utf-8")
+    monkeypatch.delenv("FLEX_CONFIG", raising=False)
+    station = Station({"bench": SimulatedInstrument("bench")}, name="teststation")
+    stations = StationServer(station)
+    stations.start()
+    runner = RunServer(f"tcp://127.0.0.1:{stations.port}", root=tmp_path / "runs", config=config)
+    runner.start()
+    try:
+        with RunClient(f"tcp://127.0.0.1:{runner.port}", timeout=3.0) as client:
+            script = ("from flex.config import load_config\n"
+                      "def run(station):\n    return load_config().lab.station\n")
+            assert client.wait(client.submit(script)["id"])["result"] == "from-x"
+    finally:
+        runner.stop()
+        stations.stop()
+        station.close()

@@ -90,6 +90,9 @@ class RunnerConfig(_Section):
     port: int = 29510  # events published on port + 1
     #: seconds a script waits for one station-server call (e.g. a blocking sweep)
     call_timeout: float = 120.0
+    #: where a run was submitted from, for which it waits for a person's approval
+    #: before it starts. "mcp" is an AI agent (flex-mcp). Empty: nothing waits.
+    approval: list[str] = Field(default_factory=lambda: ["mcp"])
 
 
 class InstrumentConfig(_Section):

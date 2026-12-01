@@ -41,7 +41,7 @@ _COLORS = {"down": "#8a8f98", "up": "#2ea043", "attention": "#d29922", "busy": "
 def _state(s: dict) -> str:
     if not s["station"]:
         return "attention" if s.get("error") else "down"
-    if s["failed"] or (s["runner_enabled"] and not s["runner"]):
+    if s["failed"] or s.get("pending") or (s["runner_enabled"] and not s["runner"]):
         return "attention"
     return "busy" if s["run"] else "up"
 
@@ -55,6 +55,8 @@ def _summary(s: dict) -> str:
     if not s["runner_enabled"]:
         return station
     runner = f"running {s['run']['name'] or s['run']['id']}" if s["run"] else "runner idle"
+    if s.get("pending"):
+        runner += f", {s['pending']} run(s) waiting for approval"
     return f"{station}, {runner}"
 
 

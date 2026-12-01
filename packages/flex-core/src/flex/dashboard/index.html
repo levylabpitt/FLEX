@@ -647,7 +647,9 @@ async function probeDriver(button, name) {
 // -- Runs ---------------------------------------------------------------------
 
 let runsTimer = null, selectedRun = null, runLog = [], runShown = "";
-const RUN_PILL = { running: "busy", done: "ok", failed: "bad", aborted: "warn", interrupted: "warn" };
+const RUN_PILL = { pending: "warn", running: "busy", done: "ok", failed: "bad", aborted: "warn", interrupted: "warn", rejected: "" };
+const RUN_WORD = { pending: "waiting for approval" };
+const ORIGIN = { mcp: "AI agent", cli: "flex run", "": "" };
 
 async function runsTab() {
   selectedRun = null;
@@ -661,12 +663,13 @@ async function runsTab() {
 async function updateRuns() {
   const runs = await api("/api/runs");
   if (current !== "Runs") return;
-  if (!selectedRun && runs.length) selectedRun = (runs.find(r => r.status === "running") || runs[0]).id;
-  $("#runs-list").innerHTML = table(["Run", "Name", "Status", "Started", "Took"], runs.map(r => `
+  if (!selectedRun && runs.length) selectedRun = (runs.find(r => r.status === "pending") || runs.find(r => r.status === "running") || runs[0]).id;
+  $("#runs-list").innerHTML = table(["Run", "Name", "From", "Status", "Started", "Took"], runs.map(r => `
     <tr class="${r.id === selectedRun ? "selected" : ""}"><td><button class="link" onclick="selectRun('${esc(r.id)}')">${esc(r.id)}</button></td>
-    <td class="name">${esc(r.name || r.entry)}</td><td><span class="pill ${RUN_PILL[r.status]}">${r.status}</span></td>
+    <td class="name">${esc(r.name || r.entry)}</td><td>${esc(ORIGIN[r.origin || ""] ?? r.origin)}</td>
+    <td><span class="pill ${RUN_PILL[r.status]}">${RUN_WORD[r.status] || r.status}</span></td>
     <td class="num">${clock(r.started)}</td>
-    <td class="num">${span((r.finished || Date.now() / 1000) - r.started)}</td></tr>`),
+    <td class="num">${r.status === "pending" ? "–" : span((r.finished || Date.now() / 1000) - r.started)}</td></tr>`),
     "No runs yet. Submit one with <code>flex run script.py</code>.");
   if (selectedRun) await updateRunDetail();
 }
@@ -689,21 +692,44 @@ async function updateRunDetail() {
   const series = Object.entries(r.result && typeof r.result === "object" ? r.result : {})
     .filter(([, v]) => Array.isArray(v) && v.length > 1 && v.every(Number.isFinite));
   const params = Object.entries(r.params || {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join("  ");
-  $("#run-detail").innerHTML = `
+  const waiting = r.status === "pending";
+  const decide = !waiting ? "" : `<div class="card" style="border-color:var(--warn)"><div class="card-head">
+      <h2>This run is waiting for your approval</h2>
+      <span class="meta"><button class="btn small" onclick="rejectRun('${esc(r.id)}')">Reject</button>
+        <button class="btn small primary" onclick="approveRun('${esc(r.id)}')">Approve and start</button></span></div>
+    <p class="empty" style="text-align:left">It was submitted by ${esc(ORIGIN[r.origin] || r.origin || "another program")} and has not touched the instruments.
+      Read the script below. Once approved it runs as written, within the station's limits.</p></div>`;
+  const script = `<div class="card"><div class="card-head"><h2>Script</h2><span class="meta">${(r.script || "").split("\n").length} lines</span></div>
+      <pre class="log" style="max-height:${waiting ? 520 : 240}px">${esc(r.script || "")}</pre></div>`;
+  $("#run-detail").innerHTML = decide + `
     <div class="card"><div class="card-head"><h2>${esc(r.name || r.entry)}</h2>
-        <span class="meta"><span class="mono">${esc(r.id)}</span><span class="pill ${RUN_PILL[r.status]}">${r.status}</span>
+        <span class="meta"><span class="mono">${esc(r.id)}</span><span class="pill ${RUN_PILL[r.status]}">${RUN_WORD[r.status] || r.status}</span>
         ${r.status === "running" ? '<button class="btn small danger" onclick="abortRun(this)">Abort</button>' : ""}</span></div>
       ${params || (r.experiments || []).length ? `<dl class="kv">
         ${params ? `<dt>Parameters</dt><dd class="mono">${esc(params)}</dd>` : ""}
         ${(r.experiments || []).length ? `<dt>Experiments</dt><dd class="mono">${r.experiments.map(esc).join(", ")}</dd>` : ""}</dl>` : ""}
       ${r.error ? `<p class="empty" style="color:var(--bad);text-align:left">${esc(r.error)}</p>` : ""}</div>
-    <div class="card"><div class="card-head"><h2>Log</h2><span class="meta">${runLog.length} lines</span></div>
+    ${waiting ? script : ""}
+    <div class="card"${waiting ? ' style="display:none"' : ""}><div class="card-head"><h2>Log</h2><span class="meta">${runLog.length} lines</span></div>
       <pre class="log" id="run-log">${esc(runLog.join("\n")) || "No output yet."}</pre></div>
     ${series.map(([name, v], i) => `<div class="card"><div class="card-head"><h2>${esc(name)}</h2><span class="meta">${v.length} points</span></div>
       <div style="padding:12px 16px"><canvas class="trace" id="rs-${i}" style="height:130px"></canvas></div></div>`).join("")}`;
+  if (!waiting) $("#run-detail").insertAdjacentHTML("beforeend", script);
   series.forEach(([, v], i) => drawTrace($(`#rs-${i}`), v));
   const log = $("#run-log");
   log.scrollTop = log.scrollHeight;
+}
+
+async function approveRun(id) {
+  if (!await ask("Approve this run?", "The script starts now and takes control of the station until it ends.", "Approve and start")) return;
+  try { await api(`/api/runs/${encodeURIComponent(id)}/approve`, { method: "POST" }); runShown = ""; await updateRuns(); }
+  catch (e) { toast(e.message, true); }
+}
+
+async function rejectRun(id) {
+  if (!await ask("Reject this run?", "It will not start. Whoever submitted it is told it was rejected.", "Reject", true)) return;
+  try { await api(`/api/runs/${encodeURIComponent(id)}/reject`, { method: "POST", body: JSON.stringify({ reason: "rejected in the dashboard" }) }); runShown = ""; await updateRuns(); }
+  catch (e) { toast(e.message, true); }
 }
 
 async function abortRun(button) {
@@ -767,7 +793,8 @@ async function refreshStatus() {
   const runner = !s.runner_enabled || !s.station ? "" :
     `<div class="line"><span class="dot ${s.run ? "busy" : s.runner ? "ok" : ""}"></span>
       <span>Runner <b>${s.run ? "running" : s.runner ? "idle" : "stopped"}</b>${s.run ? " " + esc(s.run.name || s.run.id) : ""}</span></div>`;
-  const why = s.error ? `<div class="why">${esc(s.error)}</div>` : failed ? `<div class="why">${failed} instrument${failed > 1 ? "s" : ""} failed to load</div>` : "";
+  const asks = s.pending ? `<div class="why" style="cursor:pointer" onclick="show('Runs')">${s.pending} run${s.pending > 1 ? "s" : ""} waiting for approval</div>` : "";
+  const why = (s.error ? `<div class="why">${esc(s.error)}</div>` : failed ? `<div class="why">${failed} instrument${failed > 1 ? "s" : ""} failed to load</div>` : "") + asks;
   const buttons = s.station
     ? `<button class="btn small" onclick="appControl('restart', this)">Restart</button>
        <button class="btn small" onclick="appControl('stop', this)">Stop</button>`

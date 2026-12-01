@@ -342,7 +342,8 @@ def run(
             params[key] = raw
     client = _runner_client(address)
     try:
-        rec = client.submit(script.read_text(encoding="utf-8"), entry=entry, params=params, name=script.stem)
+        rec = client.submit(script.read_text(encoding="utf-8"), entry=entry, params=params,
+                            name=script.stem, origin="cli")
         console.print(f"[green]Started[/] {rec['id']}")
         if not follow:
             return
@@ -385,6 +386,42 @@ def abort(
     try:
         client.abort(run_id)
         console.print("Abort requested.")
+    finally:
+        client.close()
+
+
+@app.command()
+def approve(
+    run_id: str = typer.Argument(..., help="A run that is waiting for approval (see `flex runs`)"),
+    address: str = typer.Option("", help="Runner address (default: the local runner)"),
+):
+    """Start a run that is waiting for approval. Read its script first: `flex runs` lists it,
+    the dashboard shows it."""
+    client = _runner_client(address)
+    try:
+        rec = client.approve(run_id)
+        console.print(f"Run {rec['id']} started.")
+    except Exception as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1) from None
+    finally:
+        client.close()
+
+
+@app.command()
+def reject(
+    run_id: str = typer.Argument(..., help="A run that is waiting for approval"),
+    reason: str = typer.Option("", help="Why, for whoever submitted it"),
+    address: str = typer.Option("", help="Runner address (default: the local runner)"),
+):
+    """Refuse a run that is waiting for approval; it never starts."""
+    client = _runner_client(address)
+    try:
+        rec = client.reject(run_id, reason)
+        console.print(f"Run {rec['id']} rejected.")
+    except Exception as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1) from None
     finally:
         client.close()
 

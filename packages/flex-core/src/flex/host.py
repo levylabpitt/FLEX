@@ -69,7 +69,7 @@ class Host:
                     runner = RunServer(
                         f"tcp://127.0.0.1:{server.port}", root=Path(cfg.data.root) / "runs",
                         port=cfg.runner.port, call_timeout=cfg.runner.call_timeout,
-                        token=cfg.server.token,
+                        token=cfg.server.token, approval=cfg.runner.approval, config=cfg.source,
                     )
                 server.start()
                 if runner:
@@ -122,6 +122,7 @@ class Host:
             "instruments": list(station.instruments) if station else [],
             "failed": dict(station.failed) if station else {},
             "run": runner.active() if runner else None,
+            "pending": runner.pending() if runner else 0,
             "error": self.error,
         }
 

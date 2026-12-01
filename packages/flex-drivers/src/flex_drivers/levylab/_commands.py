@@ -1,5 +1,5 @@
-"""The standard IF temperature and magnet commands shared by several apps, plus the
-capability aliases (``get_field``/``set_field``)."""
+"""The standard IF temperature, magnet and rotator commands shared by several apps, plus
+the capability aliases (``get_field``/``set_field``)."""
 
 from __future__ import annotations
 
@@ -71,3 +71,25 @@ class IFMagnetCommands:
         if rate is None:
             raise ValueError(f"{type(self).__name__}.set_field requires a ramp rate")
         self.set_magnet(setpoint, rate)
+
+
+class IFRotatorCommands:
+    """Standard IF rotator commands (mix into a ``ZMQInstrument``)."""
+
+    call: Any  # provided by ZMQInstrument
+
+    def get_angle_status(self) -> Any:
+        """The full ``getAngle`` reply, e.g. ``{"angle": 12.5, "finished": True}``."""
+        return self.call("getAngle")
+
+    def get_angle(self) -> Any:
+        """Read the angle in degrees."""
+        reply = self.get_angle_status()
+        return reply["angle"] if isinstance(reply, dict) and "angle" in reply else reply
+
+    def set_angle(self, setpoint: float, rate: float | None = None, *, channel: int = 0) -> None:
+        """Start a move to ``setpoint`` degrees at ``rate`` (required by the app).
+        Returns as soon as the app has accepted the move."""
+        if rate is None:
+            raise ValueError(f"{type(self).__name__}.set_angle requires a rate")
+        self.call("setAngle", {"angle": setpoint, "rate": rate, "channel": channel})

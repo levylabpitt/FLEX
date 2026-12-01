@@ -9,11 +9,12 @@ where ``set_ao`` drives the DC offset of the output channel).
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import Any, Literal
 
 from flex.protocols import ZMQInstrument
 
 _ALLOWED_AO_FUNCTIONS = {"Sine", "Triangle", "Square"}
+_ZERO_MODES = ("both", "ac", "dc", "none")
 
 
 class Lockin(ZMQInstrument):
@@ -32,6 +33,38 @@ class Lockin(ZMQInstrument):
     def get_ai(self, channel: int) -> Any:
         """Read the analog input of ``channel``."""
         return self.call("getAI", {"channel": channel})
+
+    def get_ao_configs(self) -> list[dict]:
+        """The configuration of every AO channel (IF ``getAOconfig``), one dict per channel."""
+        return self.call("getAOconfig")
+
+    def set_ao_configs(self, ao_config: list[dict]) -> None:
+        """Write the configuration of several AO channels at once (IF ``setAO``).
+
+        One dict per channel::
+
+            [{"Enable?": False, "Channel": 1, "Amplitude": 0, "Offset": 0,
+              "Frequency": 13, "Phase": 0, "Function": "sine", "Sweeping?": False,
+              "Limit AC": False, "Limit DC?": False, "Duty Cycle": False}]
+        """
+        self.call("setAO", ao_config)
+
+    def get_ao_config(self, channel: int) -> dict | None:
+        """The configuration of one AO channel, or None if the app has no such channel."""
+        return next((dict(c) for c in self.get_ao_configs() if c["Channel"] == channel), None)
+
+    def update_ao_config(self, channel: int, **changes: Any) -> None:
+        """Change selected fields of one AO channel, leaving the rest as they are.
+
+        Keys are the app's own (``Amplitude``, ``Offset``, ``Frequency``, ``Phase``,
+        ``Function``, ...); pass the ones with punctuation as ``**{"Enable?": True}``.
+        """
+        configs = self.get_ao_configs()
+        ao = next((c for c in configs if c["Channel"] == channel), None)
+        if ao is None:
+            raise ValueError(f"AO channel {channel} not found")
+        ao.update(changes)
+        self.set_ao_configs(configs)
 
     def set_ao_amplitude(self, channel: int, value: float) -> None:
         self.call("setAO_Amplitude", {"Channel": channel, "Amplitude": value})
@@ -52,6 +85,20 @@ class Lockin(ZMQInstrument):
                 f"Invalid value: {value}. Allowed values are: {', '.join(_ALLOWED_AO_FUNCTIONS)}"
             )
         self.call("setAO_Function", {"Channel": channel, "Function": value})
+
+    def get_ref_configs(self) -> list[dict]:
+        """The configuration of every reference channel (IF ``getREFconfig``)."""
+        return self.call("getREFconfig")
+
+    def set_ref_configs(self, ref_config: list[dict]) -> None:
+        """Write the configuration of several reference channels at once (IF ``setREF``).
+
+        One dict per channel::
+
+            [{"Enable?": True, "Channel": 1, "Frequency": 13, "Phase": 0,
+              "TC": 1e-3, "Roll-Off": 2}]
+        """
+        self.call("setREF", ref_config)
 
     def set_ref_frequency(self, channel: int, value: float) -> None:
         self.call("setREF_Frequency", {"Channel": channel, "Frequency": value})
@@ -83,6 +130,72 @@ class Lockin(ZMQInstrument):
         """Set every AO gain at once (see ``set_input_gain``)."""
         self.call("setOutputGain", list(gains))
 
+    def get_input_offset(self) -> list:
+        """Offsets of the AI channels, one per channel in channel order."""
+        return self.call("getInputOffset")
+
+    def set_input_offset(self, offsets: list) -> None:
+        """Set every AI offset at once; the app takes the bare list."""
+        self.call("setInputOffset", list(offsets))
+
+    def get_output_offset(self) -> list:
+        """Offsets of the AO channels, one per channel in channel order."""
+        return self.call("getOutputOffset")
+
+    def set_output_offset(self, offsets: list) -> None:
+        """Set every AO offset at once; the app takes the bare list."""
+        self.call("setOutputOffset", list(offsets))
+
+    def measure_input_offset(
+        self,
+        zero: Literal["both", "ac", "dc", "none"],
+        channels: list[int] | None = None,
+        buffers: int = 0,
+        settle: int = 2,
+        timeout: int = 5,
+    ) -> None:
+        """Have the app measure the AI offsets and zero them (IF ``measureInputOffset``).
+
+        ``zero`` chooses what is zeroed; ``channels`` empty means every channel.
+        ``settle`` and ``timeout`` are in seconds, as the app takes them.
+        """
+        if zero not in _ZERO_MODES:
+            raise ValueError(f"zero must be one of {_ZERO_MODES}, got {zero!r}")
+        self.call(
+            "measureInputOffset",
+            {
+                "buffers": buffers,
+                "settle": settle,
+                "timeout": timeout,
+                "channels": list(channels or []),
+                "zero": zero,
+            },
+        )
+
+    def get_input_daq(self) -> list:
+        """The DAQ device and channel behind each AI channel (IF ``getInputDAQ``)."""
+        return self.call("getInputDAQ")
+
+    def get_output_daq(self) -> list:
+        """The DAQ device and channel behind each AO channel (IF ``getOutputDAQ``)."""
+        return self.call("getOutputDAQ")
+
+    def get_link_frequency(self) -> dict:
+        """Whether the AO and reference frequencies are linked, and the linked frequency."""
+        return self.call("getLinkFrequency")
+
+    def set_link_frequency(self, frequency: float, link: bool = True) -> None:
+        """Link (or unlink) the AO and reference frequencies at ``frequency``."""
+        self.call("setLinkFrequency", {"Link": link, "Frequency": frequency})
+
+    def get_sampling(self) -> Any:
+        """The sampling rate and number of samples (IF ``getSampling``)."""
+        return self.call("getSampling")
+
+    def set_sampling(self, rate: int, samples: float) -> None:
+        """Set the sampling rate in Hz and the number of samples per buffer."""
+        self.call("setSampling", {"Fs": rate, "#s": samples})
+
     def get_results(self) -> dict:
         return self.call("getResults")
 
@@ -93,14 +206,8 @@ class Lockin(ZMQInstrument):
         return self.call("getState")
 
     def set_sweep_time(self, value: float) -> None:
-        self.call("setSweep_Time", {"SweepTime": value})
-
-    def set_sampling_mode(self, value: str) -> None:
-        """Set the sampling mode (IF method ``setSamplingFsMode``)."""
-        self.call("setSamplingFsMode", value)
-
-    def get_sampling_mode(self) -> Any:
-        return self.call("getSamplingFsMode")
+        """Set the sweep duration in seconds (IF ``setSweepTime``)."""
+        self.call("setSweepTime", {"SweepTime": value})
 
     def get_sweep_waveforms(self) -> dict:
         return self.call("getSweepWaveforms")

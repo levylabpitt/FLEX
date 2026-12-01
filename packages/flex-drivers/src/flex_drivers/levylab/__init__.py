@@ -11,6 +11,8 @@ CATALOG: dict[str, str] = {
     "levylab.oxford_vrm": "flex_drivers.levylab.oxford:OxfordVRM",
     "levylab.tc_cf": "flex_drivers.levylab.tc:TC_CF",
     "levylab.tc_mnk": "flex_drivers.levylab.tc:TC_MNK",
+    "levylab.xeryon": "flex_drivers.levylab.xeryon:Xeryon",
+    "levylab.afm_litho": "flex_drivers.levylab.afm_litho:AFMLitho",
 }
 
 

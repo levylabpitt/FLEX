@@ -32,6 +32,14 @@ class Magnet(Protocol):
 
 
 @runtime_checkable
+class Rotator(Protocol):
+    """Rotation stages."""
+
+    def get_angle(self) -> float: ...
+    def set_angle(self, setpoint: float, *, rate: float | None = None) -> None: ...
+
+
+@runtime_checkable
 class DAQ(Protocol):
     """Multichannel analog I/O (lock-ins, DAQ cards, transport servers)."""
 

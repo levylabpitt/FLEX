@@ -34,7 +34,7 @@ HANDLERS = {
     },
     "setState": "ok",
     "getState": "idle",
-    "setSweep_Time": "ok",
+    "setSweepTime": "ok",
     "setREF_Frequency": "ok",
     "setREF_Phase": "ok",
     "setREF_TC": "ok",
@@ -43,8 +43,6 @@ HANDLERS = {
     "setInputGain": "ok",
     "getOutputGain": [1, 1],
     "setOutputGain": "ok",
-    "getSamplingFsMode": "Continuous",
-    "setSamplingFsMode": "ok",
     "getSweepWaveforms": {"waveforms": []},
     "setSweep": "ok",
     # Krohn-Hite
@@ -168,10 +166,7 @@ def test_lockin_sweep_config(server):
         li.set_sweep(config)
         assert last(server) == ("setSweep", config)
         li.set_sweep_time(12.5)
-        assert last(server) == ("setSweep_Time", {"SweepTime": 12.5})
-        li.set_sampling_mode("Continuous")
-        assert last(server) == ("setSamplingFsMode", "Continuous")
-        assert li.get_sampling_mode() == "Continuous"
+        assert last(server) == ("setSweepTime", {"SweepTime": 12.5})
         assert li.get_sweep_waveforms() == {"waveforms": []}
 
 

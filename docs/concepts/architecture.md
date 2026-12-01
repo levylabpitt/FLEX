@@ -26,7 +26,7 @@ protect the hardware are enforced by the PC that owns it, not by each script.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ 4  Interfaces     flex CLI · tray app · dashboard                    │
+│ 4  Interfaces     flex CLI · desktop app · dashboard · MCP server    │
 ├──────────────────────────────────────────────────────────────────────┤
 │ 3  Experiments    Experiment · Measurement · Scan                    │
 │                   metadata store · data writers · file storage       │
@@ -50,7 +50,7 @@ started from a notebook, the CLI or the runner.
 | Devices | How do I talk to this instrument, and what is it allowed to do? | `Instrument`, `Parameter`, `@limits`, `@read` |
 | Station | Which instruments does this PC own, and who may command them now? | `Station`, `StationServer`, `RunServer` |
 | Experiments | What was measured, by whom, and where is the data? | `Experiment`, `Measurement`, `Scan` |
-| Interfaces | How does a person see and drive all of the above? | `flex` CLI, tray app, dashboard |
+| Interfaces | How does a person, or an AI agent, see and drive all of the above? | `flex` CLI, desktop app, dashboard, MCP server |
 
 ## Packages
 
@@ -64,6 +64,7 @@ are always installed together are modules of one package.
 | `flex-drivers` | Instrument drivers, one folder per vendor | yes |
 | `flex-nextcloud` | Nextcloud file storage | no |
 | `flex-asana` | An Asana task per experiment | no |
+| `flex-mcp` | MCP server and skill for AI agents | no |
 | `flex` | A metapackage that installs the three defaults | yes |
 
 Optional dependencies are extras of `flex-core`: `[visa]`, `[serial]`,
@@ -165,11 +166,16 @@ are in [Experiments & data](experiments.md).
 
 ## Layer 4: interfaces
 
-The `flex` command, the tray app and the dashboard contain no logic of their
-own. Each is a client of the layers below: the dashboard's Station tab is a
+The `flex` command, the desktop app, the dashboard and the MCP server contain
+no logic of their own. Each is a client of the layers below: the dashboard's Station tab is a
 `RemoteStation`, its Runs tab is a `RunClient`, and `flex experiments` reads
 the metadata store. Anything they can do, a script can do with the same
 calls. Details are in [Dashboard & CLI](dashboard.md).
+
+The MCP server (`flex-mcp`) is the interface for AI agents. It offers less
+than the others on purpose: an agent can read the station and submit runs,
+which wait for a person's approval, and nothing else. Details are in
+[AI agents](agents.md).
 
 ## Shared services
 

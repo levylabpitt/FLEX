@@ -29,7 +29,7 @@ that every component and driver it names can be loaded.
 | `[lab]` | `name`, and `station`, a label recorded on every experiment | empty |
 | `[instruments.<name>]` | One instrument of this PC | none |
 | `[server]` | `port` of the station server, `token` | 29500, no token |
-| `[runner]` | `enabled`, `port`, `call_timeout` | on, 29510, 120 s |
+| `[runner]` | `enabled`, `port`, `call_timeout`, `approval` (which runs wait for a person; see [AI agents](agents.md#approval)) | on, 29510, 120 s, `["mcp"]` |
 | `[db]` | `backend` of the metadata store, plus its options | `sqlite` |
 | `[data]` | `writer` for data files, `root` folder | `hdf5`, user data directory |
 | `[storage]` | `backend` for finished files, plus its options | `local` |

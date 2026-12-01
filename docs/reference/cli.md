@@ -43,6 +43,8 @@ See [Write a driver](../tutorials/write-a-driver.md) for both in context.
 | `flex run <script.py>` | Submit a script defining `run(station, **params)` to the runner and print its log until it ends. `-p key=value` passes a parameter (JSON if it parses); `--entry` names another function; `--detach` returns right after submitting; `--address` targets another runner. Ctrl-C detaches; the run continues. |
 | `flex runs` | List recent runs (`--last <n>`, default 10; `--address`). |
 | `flex abort [run-id]` | Stop the running script; its `finally` blocks run. `--address` targets another runner. |
+| `flex approve <run-id>` | Start a run that is waiting for approval (one submitted by an AI agent). Read its script first, in the dashboard's Runs tab. |
+| `flex reject <run-id>` | Refuse a waiting run; it never starts. `--reason "..."` is passed back to whoever submitted it. |
 
 ## App & version
 
@@ -51,3 +53,8 @@ See [Write a driver](../tutorials/write-a-driver.md) for both in context.
 | `flex app` | `flex serve` as a desktop app: the same single process, with a tray icon and the dashboard in its own window. Closing the window hides it; the tray menu opens it again, opens the dashboard in a browser, restarts or stops the station, sets it to start with Windows, and quits. `--hidden` starts with the tray icon only; `--config <path>` picks the config; `--port` moves the dashboard. Starting it while FLEX is already running never starts a second station: the running app's window comes to the front, or, if FLEX was started with `flex serve`, a window opens onto it. Needs `flex-core[app]`; `pythonw -m flex app` runs it without a console. |
 | `flex shortcuts` | Create a FLEX shortcut in the Start Menu and on the Desktop that starts `flex app` with a double click, without a console (Windows). The installer runs this. `--no-desktop` skips the Desktop; `--remove` deletes them. |
 | `flex version` | Show the version of every installed FLEX package. |
+
+## AI agents
+
+`flex-mcp` (from the `flex-mcp` package) starts the MCP server that lets an AI agent read
+the station and submit runs. An MCP client starts it; see [AI agents](../concepts/agents.md).

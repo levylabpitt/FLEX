@@ -94,9 +94,24 @@ Each layer uses only the ones below it.
 [docs/concepts/architecture.md](docs/concepts/architecture.md) explains the
 design and each layer in turn.
 
-Optional packages: `flex-nextcloud` (file storage) and `flex-asana` (a task
-per experiment). Optional dependencies are extras of `flex-core`: `[visa]`,
+Optional packages: `flex-nextcloud` (file storage), `flex-asana` (a task
+per experiment) and `flex-mcp` (AI agents, below). Optional dependencies are extras of `flex-core`: `[visa]`,
 `[serial]`, `[postgres]`, `[tdms]`, `[app]`.
+
+## Describing an experiment to an AI
+
+With `flex-mcp` installed, an assistant such as Claude can read the station,
+write the run script for a measurement you describe, and submit it. The run
+waits until a person has read the script and approved it in the dashboard.
+The agent cannot set anything directly, and the station's limits and safe
+state apply to its runs as to any other.
+
+```powershell
+pip install -e packages/flex-mcp
+claude mcp add flex -- flex-mcp
+```
+
+See [docs/concepts/agents.md](docs/concepts/agents.md).
 
 ## Writing a driver
 
@@ -134,6 +149,7 @@ old import paths and method names are still accepted. See
 | [Architecture](docs/concepts/architecture.md) | The layers and the reasons for them |
 | [Instruments & drivers](docs/concepts/instruments.md) | Drivers, parameters, limits |
 | [The station](docs/concepts/station.md) | The server, its rules, runs |
+| [AI agents](docs/concepts/agents.md) | The MCP server, the skill, approval |
 | [Experiments & data](docs/concepts/experiments.md) | Records and data files |
 | [Configuration](docs/concepts/configuration.md) | `flex.toml` |
 | [CLI reference](docs/reference/cli.md) | Every `flex` command |

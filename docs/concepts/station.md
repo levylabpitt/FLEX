@@ -218,6 +218,10 @@ flex runs                          # recent runs
 flex abort                         # stop the current run
 ```
 
+A run can also be made to wait for a person's approval before it starts.
+By default this applies to runs submitted by an AI agent; see
+[AI agents](agents.md#approval).
+
 The runner executes one run at a time, each in its own process. For every
 run it keeps a folder under `<data root>/runs/<run id>/` with the script as
 submitted, its parameters, its log and its result. The run record also lists
@@ -241,6 +245,8 @@ holds the lease.
 
 | Outcome | Status | Station afterwards |
 |---|---|---|
+| Waiting for approval | `pending` | Untouched |
+| Rejected | `rejected` | Untouched |
 | The script returned | `done` | As the script left it |
 | The script raised an error | `failed` | Safe state applied |
 | `flex abort` | `aborted` | Script's cleanup runs, then safe state applied |

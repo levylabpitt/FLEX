@@ -65,8 +65,9 @@ nav:
   - Concepts:
       - Architecture: concepts/architecture.md
       - Instruments & drivers: concepts/instruments.md
+      - The station: concepts/station.md
       - Experiments & data: concepts/experiments.md
-      - Configuration & instruments: concepts/configuration.md
+      - Configuration: concepts/configuration.md
       - Dashboard & CLI: concepts/dashboard.md
   - Tutorials:
       - Write a driver: tutorials/write-a-driver.md

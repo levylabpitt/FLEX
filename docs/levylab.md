@@ -50,7 +50,7 @@ with CESession() as exp:                       # user/device/wiring from the VI
 Everything from the base `Experiment` applies: measurements write TDMS files
 (per the levylab config), records land in PostgreSQL, `exp.update()` picks up
 instruments added in the VI while running, and an Asana task tracks the run
-from start to end (see [Experiments & data](concepts/experiments.md#comms)).
+from start to end (see [Experiments & data](concepts/experiments.md#notifications)).
 
 ## Talking to IF apps directly
 

@@ -1,136 +1,216 @@
 # Instruments & drivers
 
-A FLEX driver is an ordinary Python class. It inherits a connection from a
-protocol base class, declares its knobs as *parameters*, and adds plain
-methods for everything else. Nothing needs to be registered before you can
-use it.
+A FLEX driver is a Python class. It inherits its connection from a protocol
+base class, defines the instrument's operations as methods, and may declare
+scalar quantities as parameters. Nothing has to be registered before a
+driver can be used.
+
+```python
+from flex import VISAInstrument, limits, read
+
+class Source(VISAInstrument):
+    def __init__(self, name="source", resource="GPIB0::24::INSTR", **kwargs):
+        super().__init__(name, resource, **kwargs)
+        self.voltage = self.add_parameter(
+            "voltage", get_cmd="SOUR:VOLT?", set_cmd="SOUR:VOLT {}",
+            get_parser=float, unit="V",
+        )
+
+    @limits(amps=(0, 0.1))
+    def set_compliance(self, amps: float) -> None:
+        """Set the current compliance."""
+        self.write(f"SENS:CURR:PROT {amps}")
+
+    @read
+    def measure_current(self) -> float:
+        return float(self.query("MEAS:CURR?"))
+```
 
 ## The Instrument base class
 
-`flex.instrument.Instrument` holds everything that does not depend on how the
-instrument is connected: name, per-instrument logger (`inst.<name>`), the
-parameter registry, `snapshot()`, `idn()`, and context-manager lifecycle
-(`with ... :` closes the connection on exit). Protocol classes add the wire:
-`query`/`write` for text protocols, `call` for JSON-RPC.
-
-## Parameters
-
-`add_parameter` registers a named, unit-carrying get/set handle:
-
-```python
-def add_parameter(self, name, *, get_cmd=None, set_cmd=None,
-                  getter=None, setter=None, get_parser=None,
-                  unit="", vals=None, doc="")
-```
-
-- `get_cmd` / `set_cmd` are command templates sent through the instrument's
-  `query`/`write`; `set_cmd` is formatted with the value
-  (`"SOUR:VOLT {}"`), `get_parser` converts the reply string (`float`).
-- `getter` / `setter` are arbitrary callables, for instruments whose methods
-  already exist. Give one style or the other, not both.
-- `vals` is an optional validator, checked on every set.
-
-A parameter is callable — no value reads, one value writes:
-
-```python
-k.voltage = k.add_parameter("voltage", get_cmd="SOUR:VOLT?",
-                            set_cmd="SOUR:VOLT {}", get_parser=float, unit="V")
-k.voltage(0.5)     # set
-k.voltage()        # get -> 0.5
-```
-
-Sweeps and measurements consume parameters directly: the column name and unit
-in the data file come from the parameter (see
-[Experiments & data](experiments.md)).
-
-Two validators exist: `Numbers(min, max)` accepts any real number in range —
-including numpy scalars, excluding `bool` — and `Enum(*values)` accepts a
-fixed set. Both raise on `set` before anything reaches the hardware.
+`flex.instrument.Instrument` holds everything that does not depend on the
+connection: the name, a logger (`inst.<name>`), the parameters, the list of
+operations, limits, the safe state, `snapshot()` and `idn()`. An instrument
+is a context manager; leaving the `with` block closes the connection.
 
 ## Protocol base classes
 
-`flex.protocols` provides one base per connection type:
-
-| Class | Connection | Talk to it with |
+| Class | Connection | Transport methods |
 |---|---|---|
-| `VISAInstrument` | GPIB / USB / RS-232 via VISA / TCPIP INSTR | `query(cmd)`, `write(cmd)` |
-| `TCPInstrument` | raw TCP socket, line-based text | `query(cmd)`, `write(cmd)` |
+| `VISAInstrument` | GPIB, USB, RS-232 and TCPIP INSTR through VISA | `query(cmd)`, `write(cmd)` |
+| `TCPInstrument` | Raw TCP socket, line-based text | `query(cmd)`, `write(cmd)` |
 | `SerialInstrument` | COM port | `query(cmd)`, `write(cmd)` |
 | `ZMQInstrument` | JSON-RPC 2.0 over a ZMQ REQ socket | `call(method, params)` |
 
-All four connect **eagerly in `__init__`** and raise if the connection cannot
-be opened — constructing a driver instance means you are connected. All take
-a `timeout` in seconds and accept `**kwargs` passed up to `Instrument`.
+All four connect in `__init__` and raise if the connection cannot be opened.
+A constructed driver is a connected driver. All take a `timeout` in seconds.
 
-### ZMQInstrument specifics
+`ZMQInstrument` speaks the JSON-RPC dialect of the LevyLab Instrument
+Framework and works with any JSON-RPC endpoint over ZMQ:
 
-`ZMQInstrument` speaks the LevyLab Instrument-Framework dialect of JSON-RPC
-(but works with any JSON-RPC-over-ZMQ endpoint). On connect it sends an `ACK`
-to verify the endpoint (disable with `connect_check=False`).
+- On connect it sends `ACK` to verify the endpoint. Pass
+  `connect_check=False` to skip this.
+- An error reply raises `ZMQInstrumentError`, which carries `.code` and
+  `.data`.
+- A missed reply raises `TimeoutError` and resets the socket. A REQ socket
+  that has missed a reply cannot be used again, so without the reset every
+  later call would fail.
 
-- `call(method, params)` returns the JSON-RPC `result`.
-- A JSON-RPC `error` response raises `ZMQInstrumentError` (carries `.code`
-  and `.data`).
-- A missed reply raises `TimeoutError` **and resets the REQ socket** — a REQ
-  socket that missed its reply is otherwise stuck forever, so the next call
-  works again.
-- `idn()` and `help()` wrap the IF built-ins `IDN` and `HELP`.
+## Operations
 
-## Driver packages and the catalog
+Every public method a driver defines is an *operation*. Operations are what
+a station offers to its clients, and `instrument.methods()` lists them with
+their signature, docstring, limits, and whether they read or write.
 
-Drivers live in vendor folders inside `flex_drivers` (`aseq/`, `colby/`,
-`levylab/`, `newport/`, `ophir/`, `rotrics/`, `sphere/`, `srs/`). The
-Newport and Ophir drivers need `flex-drivers[windows]` (pythonnet, pywin32)
-plus the vendor's runtime; those load only when the driver is constructed.
-The package exports one plain dict:
+The transport methods of the protocol classes (`call`, `query`, `write`,
+`read`) are not operations. They are available to the driver and to code
+that holds the instrument object directly, but a station does not expose
+them.
+
+### Reads and writes
+
+A station needs to know whether an operation changes the instrument, because
+during a run only the run may change it.
+
+- `@read` marks an operation that leaves the instrument unchanged.
+- `@write` marks one that changes it.
+- An unmarked operation is a read if its name starts with `get`, `read`,
+  `is_`, `has_`, `idn` or `help`. Otherwise it is a write.
+
+The naming convention covers most drivers. Use the decorators where a name
+would mislead: `measure()` reads, and a `get_and_clear_errors()` writes.
+
+### Limits
+
+`@limits` restricts the values of named arguments:
 
 ```python
-CATALOG: dict[str, str] = {
+@limits(volts=(-10, 10), mode=("CV", "CC"))
+def output(self, volts: float, mode: str = "CV") -> None: ...
+```
+
+| Written as | Means |
+|---|---|
+| `(low, high)` | A number between the two, inclusive. `None` leaves a side open. |
+| any other sequence | One of the listed values |
+| `Numbers(low, high)`, `Enum(...)` | The same, explicitly |
+
+The check runs before the method body, so a value outside its limits raises
+`ValueError` and nothing reaches the instrument. Defaults are checked too.
+
+A station can add limits in `flex.toml` without touching the driver. See
+[The station](station.md#limits).
+
+## Parameters
+
+A parameter is a named quantity with a unit that can be read, written, or
+both.
+
+```python
+self.add_parameter(name, *, get_cmd=None, set_cmd=None, getter=None,
+                   setter=None, get_parser=None, unit="", vals=None, doc="")
+```
+
+- `get_cmd` and `set_cmd` are command strings sent through the instrument's
+  `query` and `write`. `set_cmd` is formatted with the value
+  (`"SOUR:VOLT {}"`), and `get_parser` converts the reply.
+- `getter` and `setter` are callables, for drivers whose methods already
+  exist. Use one style or the other for each direction.
+- `vals` limits the values that can be set: `Numbers(min, max)` or
+  `Enum(*values)`.
+
+Calling a parameter with no argument reads it, and with one argument sets it:
+
+```python
+source.voltage(0.5)
+source.voltage()        # 0.5
+```
+
+Use a parameter when a quantity is a single value that will be swept, logged
+or plotted. `Scan` takes parameters directly and uses their name and unit
+for the data file's columns. Background logging (`log = [...]` in
+`flex.toml`) also works on parameters. Use a method for everything else:
+operations with several arguments, per-channel settings, actions.
+
+A method can still be swept or recorded by passing it as a callable:
+
+```python
+Scan(sweep(lambda v: lockin.set_ao_dc(1, v), values, name="gate", unit="V")) \
+    .measure(x=lambda: lockin.get_lockin_results(1, ("X",))["X"])
+```
+
+## Safe state
+
+`safe()` puts the instrument in a state that can be left unattended. The
+base implementation does nothing. Override it when there is an action that
+is right for that instrument in every setup, such as stopping a stage:
+
+```python
+def safe(self) -> None:
+    self.stop()
+```
+
+What is safe usually depends on what the instrument is connected to, so
+most safe states are written per station in `flex.toml`. See
+[The station](station.md#safe-state).
+
+## The driver catalog
+
+Drivers are grouped by vendor in `flex_drivers` (`aseq`, `colby`, `levylab`,
+`newport`, `ophir`, `rotrics`, `sphere`, `srs`). The package exports one
+dictionary that maps a short name to a class reference:
+
+```python
+CATALOG = {
     "srs.sr7270": "flex_drivers.srs.sr7270:SR7270",
     "levylab.lockin": "flex_drivers.levylab.lockin:Lockin",
     ...
 }
 ```
 
-Importing `flex_drivers` imports no driver module (and no zmq/pyvisa); the
-values are `"module:Class"` references resolved lazily.
+Importing `flex_drivers` imports no driver module. A driver is loaded when
+it is first used.
 
-Two ways to get a driver class:
+There are two ways to get a driver class:
 
-- **Direct import — always works.** A driver is just a class:
-  `from flex_drivers.srs.sr7270 import SR7270`. No installation state, no
-  enablement, nothing gates imports.
-- **By name**, through the catalog: `[instruments.*]` config entries
-  (`driver = "srs.sr7270"`), `flex instruments --probe`, and the dashboard resolve
-  driver names via `flex_drivers.CATALOG` (`flex.components.resolve_driver`)
-  — `flex drivers` lists every name available. That is the only catalog
-  read: drivers from your own package are named by reference,
-  `driver = "my_drivers.acme:Acme4000"`.
+- Import it: `from flex_drivers.srs.sr7270 import SR7270`.
+- Name it in `flex.toml`: `driver = "srs.sr7270"`. `flex drivers` lists the
+  available names. A driver from your own package is named by reference,
+  `driver = "my_drivers.acme:Acme4000"`, and does not need a catalog entry.
 
-## LevyLab drivers and lv_class
+The Newport and Ophir drivers need `flex-drivers[windows]` and the vendor's
+runtime. Both are loaded when the driver is constructed, not on import.
 
-Drivers for LevyLab Instrument-Framework apps additionally carry a `lv_class`
-class attribute — the LabVIEW class name the IF app reports:
+## LevyLab drivers
+
+Drivers for LevyLab Instrument-Framework applications carry the LabVIEW
+class name the application reports:
 
 ```python
 class Lockin(ZMQInstrument):
     lv_class = "Instrument.Lockin.lvclass"
 ```
 
-`flex_drivers.levylab.lvclass_registry()` walks the catalog and builds
-`{LabVIEW class name: "module:Class"}` from these attributes (plus
-`lv_class_aliases` — the five v1 PPMS variants all map to the one `PPMS`
-driver). `CESession` uses that registry to auto-connect a driver to every
-instrument in the Configure Experiments VI file — see the
-[LevyLab guide](../levylab.md). A driver with `lv_class = None` (e.g.
-`TransportServer`) is never auto-discovered.
+`flex_drivers.levylab.lvclass_registry()` builds a lookup from these names.
+`CESession` uses it to connect the right driver to each instrument listed in
+the Configure Experiments file. See the [LevyLab guide](../levylab.md).
 
-## SimulatedInstrument
+Method names are snake_case. The command sent to the application keeps its
+original spelling: `set_ao_amplitude` sends `setAO_Amplitude`.
 
-`flex.SimulatedInstrument` behaves like a text-protocol instrument without
-hardware: `replies` maps commands to canned responses, every command sent is
-recorded in `.sent`, and `add_sim_parameter(name, initial=..., unit=...)`
-creates an in-memory readable/settable parameter. It powers the
-[Quickstart](../quickstart.md) example, tests, and dry runs. For testing ZMQ
-drivers against a fake IF app, see
-[Write a driver](../tutorials/write-a-driver.md#7-test-without-hardware).
+## Testing without hardware
+
+`flex.protocols.testing.FakeIFServer` is an in-process server that speaks the
+Instrument-Framework protocol and records every request:
+
+```python
+with FakeIFServer({"getTemperature": 300.0}) as app:
+    ppms = PPMS("ppms", app.address)
+    assert ppms.get_temperature() == 300.0
+    assert app.requests[-1]["method"] == "getTemperature"
+```
+
+`flex.SimulatedInstrument` is a text-protocol instrument with canned replies
+and in-memory parameters (`add_sim_parameter`). It is used in the
+[Quickstart](../quickstart.md) and throughout the test suite. See
+[Write a driver](../tutorials/write-a-driver.md) for a full example.

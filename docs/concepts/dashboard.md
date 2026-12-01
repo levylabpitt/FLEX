@@ -1,30 +1,64 @@
 # Dashboard
 
 The dashboard is the CLI's functionality in the browser: a single-page UI
-served by a small FastAPI app in `flex-core`. All logic lives in the core
-services; the dashboard only exposes them.
+served by a small web app in `flex-core` (the `[app]` extra). All logic lives in the
+core services; the dashboard only exposes them.
 
-It is served by the [tray app](architecture.md#the-tray-app), which also
-keeps this PC's station running:
+It is served by the same process that runs this PC's station (see
+[Processes and ports](architecture.md#processes-and-ports-on-a-lab-pc)):
 
 ```
-flex app                 # http://127.0.0.1:8756 (--port to change)
-pythonw -m flex app      # the same, without a console window
+flex serve               # station, runner and dashboard, in a console
+flex app                 # the same as a desktop app: tray icon and window
+pythonw -m flex app      # the same, with no console window at all
 ```
 
-Clicking the tray icon opens the dashboard; "Quit FLEX" in the tray menu
-stops it and the station. The header shows the station and runner status,
-with **Start** / **Restart** / **Stop** for the station.
+The installer puts a FLEX shortcut in the Start Menu and on the Desktop;
+double-clicking it runs `flex app`. (`flex shortcuts` creates them again,
+`flex shortcuts --remove` deletes them.)
+
+`flex app` shows the dashboard in a window of its own. Closing the window
+hides it and leaves the station running; the tray icon opens it again, and
+"Quit FLEX" in the tray menu stops everything. `flex app --hidden` starts
+with the tray icon only, which is what "Start with Windows" uses.
+
+When the app starts, its window plays a short opening animation while the
+station loads, then shows the dashboard. The animation is drawn by the page
+from the logo's own shapes, so it is sharp at any window size. A click or a key press skips it. It
+plays once per start: not when the window is reopened from the tray, not
+with `--hidden`, and not in a browser.
+
+Starting the app again while FLEX is running does not start a second
+station. The window of the running app comes to the front. If FLEX was
+started with `flex serve` and has no window, one opens onto it; closing that
+window leaves the station running.
+
+The same page is served at `http://127.0.0.1:8756` (`--port` to change), so
+a browser works too: with `flex serve`, or from the tray menu's "Open in
+browser". The window uses the system's web view (WebView2 on Windows). If
+the `pywebview` package is missing, the tray icon opens the browser instead.
+The header shows the station and runner status, with **Start** /
+**Restart** / **Stop** for the station. If the station could not start, the
+header shows why.
 
 ## Tabs
 
-- **Station** (home) — live panels for a station server: this PC's own
-  `flex serve` by default, or any other PC's: type its address and port
-  (`ppms-pc`, `29500`) and press **Connect**; **Show local** switches back.
-  Panels are auto-generated from the server's `describe`: settable
-  parameters get input fields, gettable ones live readouts, array parameters
-  (e.g. a spectrometer's `spectrum`) live plots — all fed by the server's
-  event stream over a WebSocket. No per-instrument UI code needed.
+- **Station** (home): a live view of a station server. It shows this PC's
+  station by default. To see another PC's, type its host and port
+  (`ppms-pc`, `29500`) and press **Connect**; **This PC** switches back.
+    - A card per instrument, built from the server's description of it.
+      Settable parameters have an input, readable ones a live value, and
+      array parameters such as a spectrum a live plot. Each parameter shows
+      its limits. The instrument's operations are listed with their
+      signature, whether they read or write, and their limits.
+    - Three tiles: instruments, who has control (a run's lease, or free),
+      and recent clients.
+    - **Clients**: the PCs and programs the station has heard from in the
+      last ten minutes. See [Who is using the station](station.md#who-is-using-the-station).
+    - **Activity**: writes to the instruments as they happen, from any
+      client: parameter sets, operations called, safe states applied.
+  **Make safe** puts every instrument of the shown station in its
+  [safe state](station.md#safe-state). It is accepted during a run.
 - **Runs** — this PC's runner: recent runs with their status, the selected
   run's log, plots of any numeric arrays in its result, and **Abort** while
   it runs.

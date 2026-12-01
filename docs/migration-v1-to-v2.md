@@ -1,67 +1,121 @@
-# Migrating from FLEX v1 to v2
+# Migrating from v1
 
-FLEX v2 is a clean break: v1 stays on the `main` branch and keeps working;
-migrate scripts when convenient. This page maps every v1 concept to its v2
-home.
+FLEX v1 remains on the `main` branch. v2 is a separate installation, and a
+v1 script does not have to be rewritten to run on it: the v1 import paths,
+constructors and method names are still accepted. This page explains what
+keeps working, what does not, and how the v1 and v2 spellings correspond.
 
-## Setup
+## Running a v1 script unchanged
+
+```python
+from flex.inst.levylab.Lockin import Lockin      # v1 import path
+from flex.exp.experiment import Experiment
+
+exp = Experiment("jane.doe", notes="first cooldown")
+lockin = exp.init(Lockin)                        # v1 constructor: no name
+lockin.setAO_Amplitude(1, 0.01)                  # v1 method name
+exp.end()
+```
+
+On v2 this runs as written. `flex.inst.levylab.Lockin.Lockin` is the v2
+lock-in driver with a thin wrapper:
+
+- The constructor takes v1's arguments. `Lockin()` and `Lockin(address)`
+  both work.
+- A v1 method name resolves to the v2 method. The first use of each name
+  prints a `DeprecationWarning` giving the v2 spelling.
+- `_send_command(cmd, params)` returns `{"result": ...}` as in v1.
+- `PPMS1`, `PPMS2`, `PPMS3` and `PPMSW1` are the one `PPMS` driver with the
+  address each used in v1.
+
+The commands sent to the instruments are the same in both versions.
+
+## What behaves differently
+
+These differences are not hidden by the compatibility layer.
+
+**Instrument errors raise.** In v1 a JSON-RPC error returned `None`. In v2
+it raises `ZMQInstrumentError`. A script that relied on a silent `None` will
+now stop at that line.
+
+**A timeout no longer breaks the connection.** v2 raises `TimeoutError`,
+resets the socket, and the next call works.
+
+**Records go to new tables.** v2 writes `flex_experiments`,
+`flex_measurements` and related tables, in SQLite by default or PostgreSQL
+when configured. It does not read or write v1's `exp` and `meas` tables.
+Moving the historical records is a one-time job to plan with whoever
+maintains the lab database.
+
+**Any user name is accepted.** v1 checked the user against a generated list.
+v2 records the string it is given. A lab that wants the check can add it as
+an `on_experiment_start` hook.
+
+**IDs have a suffix.** Experiment and measurement IDs are a timestamp plus
+four random characters (`20260709153053-bee7`), so two starts in the same
+second cannot collide.
+
+## What was not carried over
+
+| v1 | Status in v2 |
+|---|---|
+| `flex.lv` (running LabVIEW VIs through g-cli) | Not included |
+| `flex.exp.pund` | Not included. It is an experiment, not framework code; write it as a script using `Scan` |
+| `flex.db.FLEXDB` (raw SQL) | Replaced by the metadata store. `flex.db` now holds the store backends |
+| `flex.tdms.flexTDMS.write_tdms` | Replaced by `[data] writer = "tdms"` |
+| `flex.asana.Asana`, the n8n webhook | Replaced by the `flex-asana` package |
+| `Krohn_Hite_7008.configureChannel` | Use `update_channel(channel, **changes)` |
+
+The v1 file `src/flex/asana/Asana.py` contained an Asana access token in an
+early commit. The token is still in the repository history and should be
+revoked if it has not been already.
+
+## v1 and v2 side by side
+
+### Imports
 
 | v1 | v2 |
 |---|---|
-| clone repo + `pip install -e .` (one big package) | `irm https://raw.githubusercontent.com/levylabpitt/FLEX/v2/install.ps1 \| iex`, then copy `examples/levylab.toml` into place for the lab stack |
-| hardcoded DB / Nextcloud / n8n endpoints in code | one config file (`flex.toml`); `flex config show` prints the resolved result |
-| secrets in source | environment variables (`NEXTCLOUD_PASSWORD`, `ASANA_ACCESS_TOKEN`) |
-
-## Imports and classes
-
-| v1 | v2 |
-|---|---|
-| `from flex.inst.base import Instrument` (ZMQ baked in) | `from flex.protocols import ZMQInstrument` (also `VISAInstrument`, `TCPInstrument`, `SerialInstrument`) |
+| `from flex.inst.base import Instrument` | `from flex import ZMQInstrument` (also `VISAInstrument`, `TCPInstrument`, `SerialInstrument`) |
 | `from flex.inst.levylab.Lockin import Lockin` | `from flex_drivers.levylab.lockin import Lockin` |
-| `inst._send_command(cmd, params)['result']` | `inst.call(cmd, params)` — errors now **raise** instead of returning `None` |
-| `_LABVIEW_CLASS_NAME` module constant | `lv_class` class attribute; `flex_drivers.levylab.lvclass_registry()` derives the CESession lookup from it |
-| `flex.inst.levylab.insttypes.*` empty mixins | `flex_drivers.levylab.capabilities` protocols (real methods; `exp.get(Temperature)`) |
+| `from flex.inst.levylab.TransportServer import Transport` | `from flex_drivers.levylab.transport_server import TransportServer` |
+| `from flex.inst.levylab.Krohn_Hite_7008 import Krohn_Hite_7008` | `from flex_drivers.levylab.krohn_hite import KrohnHite7008` |
 | `from flex.exp.experiment import Experiment` | `from flex import Experiment` |
 | `from flex.exp.CESession import CESession` | `from flex import CESession` |
-| `flex.db.FLEXDB` (raw SQL, hardcoded host) | metadata store from config: SQLite default, `[db] backend = "postgres"` for the lab DB |
-| `flex.tdms.flexTDMS.write_tdms` | `[data] writer = "tdms"` — every measurement writes TDMS automatically |
-| `flex.nextcloud` | `[storage] backend = "nextcloud"` — files upload on measurement finish |
-| `flex.exp.dbexptoAsana.trigger_n8n_dbexptoAsana()` (n8n) / `flex.asana.Asana` (hardcoded-token stub) | `[comms] backend = "asana"` — `flex-asana` talks to the Asana API directly, token from `ASANA_ACCESS_TOKEN` |
-| `flex.exp.users` hardcoded `Literal` list | any user string; lab-side validation can hook `experiment.start` |
-| `flex.exp.script_to_db.CellLogger` | built into `Experiment` (`cell_log=True`), stored in `flex_cells` |
 
-## Method names
+### Constructors and calls
 
-Driver methods are now snake_case; the wire protocol is unchanged:
-`setAO_Amplitude(...)` → `set_ao_amplitude(...)` (still sends `setAO_Amplitude`).
+| v1 | v2 |
+|---|---|
+| `Lockin(address)` | `Lockin(name, address)`, both optional |
+| `PPMS2()` | `PPMS("ppms", "tcp://localhost:29172")`, or an entry in `flex.toml` |
+| `inst._send_command(cmd, params)["result"]` | `inst.call(cmd, params)` |
+| `lockin.setAO_Amplitude(1, 0.01)` | `lockin.set_ao_amplitude(1, 0.01)` |
+| `lockin.setAO(configs)` | `lockin.set_ao_configs(configs)` |
+| `lockin.set_ao(channel, **fields)` | `lockin.update_ao_config(channel, **fields)` |
+| `exp.init(Lockin)` | `exp.add(Lockin)`, or `exp.add_instrument(station.lockin)` |
+| `exp.new_measurement(notes="...")` | `exp.measurement("name")` |
 
-## Behavior changes worth knowing
+v2 method names are the v1 names in snake_case. Three lock-in names changed
+meaning and are listed above; the compatibility layer keeps their v1 meaning
+under the v1 name.
 
-- **JSON-RPC errors raise `ZMQInstrumentError`** (v1 silently returned `None`).
-- **A ZMQ timeout no longer wedges the connection** — the socket is reset and
-  the next call works; you get a `TimeoutError` you can catch.
-- **Ctrl-C during a `Scan` is safe**: the data file is finalized, the
-  measurement is marked `aborted`, and `on_abort` cleanups run.
-- **Experiment/measurement IDs** gained a random suffix
-  (`20260709153053-bee7`) so two starts in the same second cannot collide.
-- **Metadata store failures never kill a measurement** — they are logged and
-  the experiment continues (opt into strictness with `[exp] strict_metadata = true`).
-- The five `PPMS*` classes are one `PPMS` (they only differed in address);
-  pass the address, or define instruments in the config.
+### Setup
 
-## Not carried over (deliberately)
+| v1 | v2 |
+|---|---|
+| Clone and `pip install -e .` | The installer, then copy `examples/levylab.toml` into place |
+| Database, Nextcloud and n8n addresses in the code | `flex.toml` |
+| Each script builds its own instruments | `flex.open_station()` |
+| No limits | `@limits` on drivers, `[instruments.<name>.limits]` per station |
 
-- **The v1 `flex.asana.Asana` file contains a live, hardcoded Asana token —
-  revoke it** (its v2 replacement reads `ASANA_ACCESS_TOKEN` from the
-  environment instead; see the row above).
-- `flex.lv` LabVIEW call helpers, `exp/pund.py` (experiment logic, not
-  framework — rewrite as a `Scan` script), `exp/experiment_bak`.
+## Suggested order
 
-## Postgres note
-
-`PostgresStore` creates the v2 core schema as `flex_`-prefixed tables
-(`flex_experiments`, `flex_measurements`, `flex_notes`, `flex_cells`,
-`flex_logs`, `flex_instruments`, `flex_monitor`) and does not touch the v1 `exp` / `meas` /
-`cell_log` tables. Migrating that historical data (or pointing v2 at the same
-tables) is a coordinated one-off step — plan it with the lab before switching
-production.
+1. Install v2 on one station and complete the
+   [hardware checklist](hardware-checklist.md).
+2. Run existing v1 scripts on it unchanged and fix what the warnings and the
+   error behaviour turn up.
+3. Describe the station in `flex.toml` and move scripts to
+   `flex.open_station()`.
+4. Add limits and safe states for the station.
+5. Move long measurements to `flex run`.

@@ -1,82 +1,95 @@
 # Experiments & data
 
-Three objects, three scopes:
-
-- **Experiment** — a session: instruments, services, one log file, one
-  metadata record.
-- **Measurement** — one data file plus one metadata record, always used as a
-  context manager.
-- **Scan** — an autonomous loop that runs *inside* a measurement.
+This layer records what was measured. An `Experiment` is a session, a
+`Measurement` is one data file, and a `Scan` is a measurement driven by one
+or more sweeps.
 
 ## Experiment
 
-`Experiment` is a context manager. On construction it loads the active
-configuration, builds its services from it (metadata store, storage backend,
-event bus with configured hooks), records an experiment-start row, and opens
-a per-experiment log file. On exit it records the end time, fires
-`experiment.end`, releases the services, and closes every registered
-instrument.
-
 ```python
-with Experiment("jane") as exp:
-    lockin = exp.add(SR7270, "lockin", serial="12345")   # construct + register
-    exp.lockin                                           # attribute access by name
-    exp.note("sample B, 4 K")                            # free-text note
+import flex
+from flex import Experiment
+
+station = flex.open_station()
+
+with Experiment("jane", name="sample B cooldown") as exp:
+    exp.add_instrument(station.lockin)
+    exp.note("sample B, 4 K")
+    ...
 ```
 
-IDs are sortable and collision-safe: `YYYYMMDDHHMMSS-<4 hex chars>`.
+Creating an experiment:
 
-Inside Jupyter, every executed cell is recorded as a row in `flex_cells`
-(disable with `cell_log=False`), so the code that produced a dataset is
-always recoverable — including its execution count and whether it raised.
+- assigns an ID of the form `YYYYMMDDHHMMSS-xxxx`, which sorts by time;
+- opens a log file for the session;
+- writes a record with the user, station, host, FLEX version and the active
+  configuration;
+- notifies the comms backend, if one is configured.
 
-Instruments can also come from configuration: `exp.load_instruments()`
-instantiates the config's `[instruments.*]` entries — see
-[Configuration & instruments](configuration.md#instruments-at-runtime).
+Leaving the `with` block, or calling `exp.end()`, records the end time.
 
-In Jupyter or VS Code's Interactive Window, every `Experiment` shows a live
-summary card (id, user, instruments) that updates as instruments are added
-and again when the experiment ends — since `with Experiment(...) as exp:`
-never makes `exp` the last expression of a cell, `_repr_html_` alone would
-never render it, so `flex.display.auto_display`/`refresh_display` push it
-explicitly instead. Routine logging is quieted to WARNING in interactive
-sessions for the same reason (see `flex.log.enable_console`) so the card
-stays the signal, not log lines. `CESession` (below) is just an `Experiment`
-subclass with a richer card — nothing CESession-specific about the mechanism.
+Instruments are attached in one of three ways:
+
+| Call | Use |
+|---|---|
+| `exp.add_instrument(station.lockin)` | An instrument of the station. The usual case. |
+| `exp.add(SR7270, "lockin", serial="12345")` | Build an instrument that is not in `flex.toml` |
+| `exp.load_instruments()` | Build every `[instruments.*]` entry in this process, when no station server is running |
+
+Each attached instrument is recorded with its driver class and address, and
+is then available as `exp.<name>`. `exp.get(Temperature)` returns the
+instrument that provides a capability.
+
+In Jupyter, an experiment shows a summary card that updates as instruments
+are added, and every executed cell is recorded in `flex_cells` so the code
+behind a dataset can be recovered. Pass `cell_log=False` to turn that off.
+
+When the script was started by the runner, `exp.run_id` holds the run's ID
+and the run record lists the experiment. See [The station](station.md#runs).
 
 ## Measurement
 
-`exp.measurement(name)` returns a `Measurement` context manager owning one
-data file. Two recording styles, freely mixed: push rows yourself with
-`add_row(**values)`, or `register()` parameters/callables and call
-`read_point(**setpoints)` to read them all and record the row. Columns are
-fixed by the first data point; `add_array()` stores free-form arrays;
-`add_note()` attaches a note to this measurement. See the
-[Quickstart](../quickstart.md#measurements-without-scans) for an example.
+`exp.measurement(name)` returns a context manager that owns one data file.
 
-On entry, the writer (from `[data] writer`, overridable per measurement)
-opens the file with embedded metadata — experiment/measurement IDs, name,
-user, start time, and a full instrument snapshot — and a measurement-start
-row is recorded.
+```python
+with exp.measurement("IV curve") as m:
+    for v in voltages:
+        source.voltage(v)
+        m.add_row(voltage=v, current=source.measure_current())
+```
 
-On exit — normal or not — in this order:
+There are two ways to record rows, and they can be mixed:
 
-1. the writer is closed (a failure is logged; the file may be incomplete),
-2. the storage backend finalizes the file (remote backends upload here; a
-   failure is logged and the record falls back to the local path),
-3. the metadata record is updated with end time, file pointer, and an
-   `aborted` flag if the block was left through an exception,
-4. `measurement.end` (or `measurement.abort`) fires.
+- `add_row(**values)` records the values you pass.
+- `register(*parameters, **named)` declares what to read, and
+  `read_point(**setpoints)` reads all of it and records the row.
 
-Writers always write to a local path; remote storage acts only in step 2, so
-a network failure can never corrupt a live measurement.
+The columns are fixed by the first row. `add_array(name, data)` stores an
+array of any shape, such as a spectrum or an image. `add_note(text)`
+attaches a note.
+
+When the block is entered, the writer opens the file and stores the
+experiment and measurement IDs, the user, the start time and a snapshot of
+every instrument in it.
+
+When the block is left, for any reason, these steps run in order:
+
+1. The writer closes the file.
+2. The storage backend finalizes it. A remote backend uploads at this point.
+3. The record is updated with the end time, the file location, the row
+   count, and an `aborted` flag if the block was left by an exception.
+4. `measurement.end` or `measurement.abort` is emitted.
+
+Files are always written locally first. A network failure during a
+measurement cannot affect the data being written; if the upload in step 2
+fails, the record points to the local file.
 
 ## Scan and sweep
 
-`sweep(target, values, delay=...)` describes one axis — a `Parameter` or any
-one-argument callable, its values, and pacing (plus an optional `after`
-callback when a pass ends). `Scan(*axes)` iterates them as a grid (first axis
-outermost) and records a row per point:
+`sweep(target, values, delay=...)` describes one axis: what to set, the
+values, and how long to wait after each set. The target is a `Parameter` or
+any function of one argument. `Scan` runs one or more axes as a grid, with
+the first axis outermost, and records a row at every point.
 
 ```python
 Scan(sweep(gate, np.linspace(0, 1, 101), delay=0.01)) \
@@ -86,114 +99,89 @@ Scan(sweep(gate, np.linspace(0, 1, 101), delay=0.01)) \
     .run(exp, name="gate sweep")
 ```
 
-`run()` wraps everything in a new measurement. On any interruption —
-including Ctrl-C — the `on_abort` callbacks run **first** (errors in one are
-logged, the rest still run), *then* the measurement context exits: file
-finalized, record marked aborted, `measurement.abort` fired, and only then
-does the interrupt propagate.
+| Method | Purpose |
+|---|---|
+| `measure(*parameters, **named)` | What to record at each point. Named entries can be functions. |
+| `each(fn)` | Called with the row after every point, for live plots or checks |
+| `on_abort(fn)` | Cleanup to run if the scan is interrupted |
+| `run(exp, name=...)` | Run the scan as a new measurement and return it |
 
-## Where files land
+If a scan is interrupted, by Ctrl-C, an abort, or an error, the `on_abort`
+callbacks run first. Then the measurement is closed as described above, and
+only then does the interruption continue to the caller. An error in one
+callback is logged and the others still run.
 
-With no configuration, everything goes under the per-user data directory
-(`platformdirs`, e.g. `%LOCALAPPDATA%/flex/data` on Windows); set
-`[data] root` to move it. Local storage lays files out by year:
+`on_abort` is the script's own cleanup. The station's
+[safe state](station.md#safe-state) is applied after it when the scan was
+part of a run, and does not depend on the script.
+
+## Where files are written
+
+Everything is written under `[data] root`, which defaults to the per-user
+data directory (`%LOCALAPPDATA%/flex/data` on Windows):
 
 ```
 {root}/{year}/{experiment_id}/experiment.log
 {root}/{year}/{experiment_id}/{measurement_id}.h5
+{root}/runs/{run_id}/                 script, parameters, log, result
 ```
 
-(`year` is the first four characters of the experiment ID.) Remote backends
-like Nextcloud decide their own final location; the metadata record always
-holds the canonical `FilePointer`.
+A remote storage backend chooses its own final location. The measurement
+record always holds the location of the file.
 
-## Metadata records
+## Records
 
-The metadata store (from `[db] backend`; SQLite by default) keeps seven
-`flex_`-prefixed tables, normalized one entity per table:
+The metadata store keeps one table per kind of record. All table names start
+with `flex_`, so they can share a database with other tables.
 
-- **flex_experiments** — id, user, name, start/end, station, host,
-  flex version, full config snapshot.
-- **flex_measurements** — id, experiment, name, start/end, aborted, writer
-  format, row count, file pointer (uri/backend/size).
-- **flex_instruments** — one row per `exp.add()`/`add_instrument()` call:
-  name, driver class, address, options.
-- **flex_notes** — free-text notes (`exp.note(...)`, `m.add_note(...)`).
-- **flex_cells** — one row per executed Jupyter cell (source, execution
-  count, success/error) — see `cell_log` above.
-- **flex_logs** — an opt-in mirror of the `flex` logger namespace; empty
-  unless `[logs] mirror_to_db = true` (default level `"WARNING"`, override
-  with `[logs] level`). Kept separate from `flex_notes`/`flex_cells` since
-  it's off by default and can be high-volume.
-- **flex_monitor** — parameter values `flex serve` logs in the background
-  (time, station, parameter, value, unit); not tied to an experiment — see
-  [Background logging](configuration.md#background-logging).
+| Table | One row per |
+|---|---|
+| `flex_experiments` | Experiment: user, name, times, station, host, version, configuration |
+| `flex_measurements` | Measurement: times, aborted flag, format, row count, file location |
+| `flex_instruments` | Instrument attached to an experiment: name, driver, address |
+| `flex_notes` | Note on an experiment or measurement |
+| `flex_cells` | Executed Jupyter cell |
+| `flex_logs` | Log line, only when `[logs] mirror_to_db = true` |
+| `flex_monitor` | Parameter value logged by the station in the background |
 
-The `flex_` prefix keeps this schema unambiguous in a database that may also
-hold unrelated or legacy tables. Browse the tables with `flex experiments` /
-`flex measurements <id>` or the [dashboard](dashboard.md).
+`flex experiments`, `flex measurements <id>` and the dashboard read these
+tables.
 
-Store failures never kill a run: if the store is unavailable or a write
-fails, it is logged and the experiment continues. Opt into hard failures with
-`[exp] strict_metadata = true`.
+If the store is unreachable or a write fails, the failure is logged and the
+experiment continues. Set `[exp] strict_metadata = true` to make it stop
+instead.
 
-## Comms
+## Notifications
 
-`[comms] backend` (`"none"` by default) notifies an external system of the
-experiment lifecycle — currently just `flex-asana`'s `"asana"` (one Asana
-task per experiment, stamped with the start time and assigned to the user —
-unassigned if the handle can't be resolved, never a hard failure; the end
-time fills in when the experiment ends — see its package docstring for the
-environment variables it reads). `Experiment` builds the backend and calls it
-wrapped in try/except, same as the metadata store: a missing token,
-unreachable API, or misconfigured project never breaks a run, only logs a
-warning. Pass `Experiment(..., notify=False)` to skip it for one run without
-touching the config.
-
-If `flex-asana` is installed and `python -m flex_asana.update_users` has been
-run at least once (regenerates a `Literal` of workspace handles from Asana —
-rerun it when people join/leave), `Experiment(user=...)` and
-`CESession(user=...)` get IDE autocomplete for known handles; otherwise
-`user` is (and always accepts) a plain string.
+`[comms] backend` names a service to notify when an experiment starts and
+ends. The `flex-asana` package provides `"asana"`, which creates a task per
+experiment and fills in the end time when it finishes. A missing token or an
+unreachable service is logged and never stops an experiment.
+`Experiment(..., notify=False)` skips the notification for one experiment.
 
 ## Hooks and events
 
-Every lifecycle transition is emitted on the experiment's `EventBus`:
-`experiment.start`, `experiment.end`, `measurement.start`,
-`measurement.end`, `measurement.abort`, `note.added`, `instrument.added`.
+An experiment emits these events: `experiment.start`, `experiment.end`,
+`measurement.start`, `measurement.end`, `measurement.abort`, `note.added`,
+`instrument.added`.
 
-Hooks subscribe from configuration — any callable
-`fn(event, experiment, **payload)` referenced by a `"module:function"`
-string:
+A hook is a function `fn(event, experiment, **payload)` named in the
+configuration:
 
 ```toml
 [hooks]
 on_experiment_end = ["some_package.hooks:notify"]
 ```
 
-Keys may use the `on_<event with _>` form shown or the bare event name.
-Subscriber exceptions are logged and swallowed: a broken webhook must never
-break a running experiment. A hook that fails to *load* is also only a
-warning. This is the general-purpose extension point; official integrations
-like Asana use the more specific `[comms]` layer instead (above), matching
-how `[db]`/`[data]`/`[storage]` work rather than requiring hand-wired hooks.
+A hook that raises, or that cannot be loaded, is logged and ignored.
 
 ## CESession
 
-`CESession` (LevyLab-specific, in `flex-exp`) is an `Experiment` subclass
-that gets its instruments from the LabVIEW *Configure Experiments* VI file
-instead of code or config: it reads `Control Experiment.json`, matches each
-entry's LabVIEW class against `lvclass_registry()` (see
-[Instruments & drivers](instruments.md#levylab-drivers-and-lv_class)), and
-connects a driver per instrument. `exp.update()` re-reads the file and
-connects anything added while running.
+`CESession` is an `Experiment` for the LevyLab setup. It takes its
+instruments from the LabVIEW Configure Experiments file instead of from
+`flex.toml`: it reads `Control Experiment.json`, finds the driver for each
+entry's LabVIEW class, and connects it. `exp.update()` reads the file again
+and connects anything that was added.
 
-Its card (inherited from `Experiment`, see above) additionally shows device,
-station, and wiring. Pass `verbose=True` to also print a line as each
-instrument connects — useful while debugging a new station.
-
-`CESession` and `load_instruments()` are two independent mechanisms for the same
-job — populating `exp.instruments`. One is driven by the lab's LabVIEW
-tooling, the other by `[instruments.*]` config; everything downstream
-(measurements, scans, records, hooks) is identical. Usage examples are in the
-[LevyLab guide](../levylab.md).
+Everything after that, measurements, scans, records and hooks, works as for
+any experiment. Examples are in the [LevyLab guide](../levylab.md).

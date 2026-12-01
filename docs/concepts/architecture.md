@@ -1,202 +1,281 @@
 # Architecture
 
-A lab PC running FLEX is an **instrument server**: it connects to the
-physical instruments, logs to a database, writes data files, and accepts
-remote control from scripts on other PCs. FLEX is organized in three
-layers, deliberately mirroring the
-[bluesky/ophyd](https://blueskyproject.io/) ecosystem's division of labor —
-device abstraction, experiment orchestration, and an always-on service layer
-— while staying small enough to read in an afternoon:
+This page describes how FLEX is put together: the layers, what each one is
+responsible for, where its code lives, and the decisions behind the design.
+The later concept pages cover each layer in detail.
+
+## Purpose
+
+FLEX sits between the people running experiments and the hardware on a lab
+bench. It has three jobs:
+
+1. Give every instrument, whatever its connection, the same Python interface.
+2. Run measurements and keep a record of them: who, when, with which
+   instruments, and where the data file is.
+3. Make one PC the owner of the instruments wired to it, so that scripts,
+   notebooks, the dashboard and other PCs all reach the hardware the same
+   way and under the same rules.
+
+The third job is what separates FLEX v2 from a driver library. A driver
+library trusts whoever imports it. A lab PC cannot: several people and
+programs use the same bench, runs last longer than the session that started
+them, and a mistake in a script can damage a sample. So the rules that
+protect the hardware are enforced by the PC that owns it, not by each script.
+
+## The layers
 
 ```
-┌───────────────────────────────────────────────────────────────┐
-│  flex-exp        Experiment · Measurement · Scan · CESession  │  orchestration
-├───────────────────────────────────────────────────────────────┤
-│  flex-core       Station services: config (flex.toml),        │  services
-│                  metadata DB, data writers, storage, events,  │
-│                  station server, runner, tray app, dashboard, │
-│                  CLI                                          │
-├───────────────────────────────────────────────────────────────┤
-│  flex-core       Instrument · Parameter                       │  devices
-│  + flex-drivers  VISA / ZMQ / TCP / Serial bases, drivers     │
-└───────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────┐
+│ 4  Interfaces     flex CLI · tray app · dashboard                    │
+├──────────────────────────────────────────────────────────────────────┤
+│ 3  Experiments    Experiment · Measurement · Scan                    │
+│                   metadata store · data writers · file storage       │
+├──────────────────────────────────────────────────────────────────────┤
+│ 2  Station        Station · station server · runner · monitor log    │
+├──────────────────────────────────────────────────────────────────────┤
+│ 1  Devices        Instrument · Parameter · rules                     │
+│                   protocol bases (VISA, ZMQ, TCP, serial) · drivers  │
+└──────────────────────────────────────────────────────────────────────┘
+   Shared by all:   configuration (flex.toml) · component registry ·
+                    event bus · logging
 ```
 
-The rough bluesky correspondence: `Instrument`/`Parameter` play the role of
-ophyd's `Device`/`Signal` (a uniform interface over heterogeneous hardware),
-`flex-exp` plays the role of the RunEngine and plans (orchestrating
-measurements, streaming records to subscribers), and the FLEX station
-services play the role EPICS IOCs serve at a beamline — the per-machine
-process that owns the hardware and its bookkeeping.
+A layer uses the layers below it and knows nothing about the ones above.
+A driver does not know it is being served by a station; the station does not
+know what an experiment is; the experiment layer does not know whether it was
+started from a notebook, the CLI or the runner.
 
-## The packages
-
-| Package | What it is | Default |
+| Layer | Question it answers | Main objects |
 |---|---|---|
-| `flex-core` | Instrument model, protocol bases, config, DB backends, data writers, storage, events, dashboard, CLI | yes |
-| `flex-exp` | `Experiment`, `Measurement`, `Scan`, lab sessions (`CESession`) | yes |
-| `flex-drivers` | Instrument drivers, by vendor (including LevyLab, over ZMQ) | yes |
-| `flex-nextcloud` | Nextcloud file storage | opt-in |
-| `flex-asana` | Asana comms backend: a task per experiment | opt-in |
+| Devices | How do I talk to this instrument, and what is it allowed to do? | `Instrument`, `Parameter`, `@limits`, `@read` |
+| Station | Which instruments does this PC own, and who may command them now? | `Station`, `StationServer`, `RunServer` |
+| Experiments | What was measured, by whom, and where is the data? | `Experiment`, `Measurement`, `Scan` |
+| Interfaces | How does a person see and drive all of the above? | `flex` CLI, tray app, dashboard |
 
-(The `flex` package is a metapackage that installs the three defaults.)
+## Packages
 
-Package boundaries follow *installation* boundaries — a package exists only
-if someone would install it separately. Everything always installed together
-(protocols, DB backends, file writers) lives inside `flex-core` as plain
-modules: `flex.protocols`, `flex.db`, `flex.datatypes`. Optional
-dependencies are extras on flex-core:
+The code is split into packages only where installation differs. Things that
+are always installed together are modules of one package.
+
+| Package | Contents | Installed by default |
+|---|---|---|
+| `flex-core` | Layers 1, 2 and 4, plus the storage side of layer 3 (metadata stores, data writers) and the shared services | yes |
+| `flex-exp` | `Experiment`, `Measurement`, `Scan`, and the LevyLab `CESession` | yes |
+| `flex-drivers` | Instrument drivers, one folder per vendor | yes |
+| `flex-nextcloud` | Nextcloud file storage | no |
+| `flex-asana` | An Asana task per experiment | no |
+| `flex` | A metapackage that installs the three defaults | yes |
+
+Optional dependencies are extras of `flex-core`: `[visa]`, `[serial]`,
+`[postgres]`, `[tdms]`, and `[app]` for the tray app and dashboard.
+`flex-drivers[windows]` adds pythonnet and pywin32 for the Newport and Ophir
+drivers.
+
+### Where each module lives
+
+Every module in `flex-core` belongs to exactly one layer.
+
+| Layer | Module | Responsibility |
+|---|---|---|
+| Devices | `flex.instrument.base` | `Instrument`: name, parameters, operations, limits, safe state |
+| | `flex.instrument.parameter` | `Parameter` and its validators |
+| | `flex.instrument.rules` | `@limits`, `@read`, `@write` |
+| | `flex.instrument.simulated` | A hardware-free instrument for tests |
+| | `flex.protocols.*` | One base class per connection type |
+| Station | `flex.station` | `Station` and `open_station()` |
+| | `flex.server` | The station server |
+| | `flex.client` | `RemoteStation`, the proxy for a station server |
+| | `flex.runner`, `flex.runchild` | The runner and the process each run executes in |
+| | `flex.monitor` | Background logging of parameters to the database |
+| | `flex.host` | The one FLEX process of a PC: starts and stops the station, runner and dashboard together |
+| Experiments | `flex.metadata` | Record types and the store interface |
+| | `flex.db.*` | SQLite and PostgreSQL stores |
+| | `flex.data`, `flex.datatypes.*` | File storage, HDF5 and TDMS writers |
+| Interfaces | `flex.cli` | The `flex` command |
+| | `flex.tray`, `flex.dashboard` | Tray app and web dashboard |
+| Shared | `flex.config` | `flex.toml` model and loader |
+| | `flex.components` | Short name to class resolution |
+| | `flex.events`, `flex.log` | Event bus and logging |
+| Compatibility | `flex.inst`, `flex.exp` | FLEX v1 import paths (see [Migrating from v1](../migration-v1-to-v2.md)) |
+
+## Layer 1: devices
+
+A driver is a Python class that inherits its connection from a protocol base
+(`VISAInstrument`, `ZMQInstrument`, `TCPInstrument`, `SerialInstrument`) and
+adds the instrument's operations as ordinary methods. Scalar quantities that
+are read or set can also be declared as *parameters*, which carry a name and
+a unit and can be swept and recorded directly.
+
+A driver also states two things about its operations:
+
+- which of them only read (`@read`, or a name that starts with `get`, `read`,
+  `is_`, `has_`, `idn`, `help`). Everything else is treated as a write.
+- which values are allowed (`@limits(volts=(-10, 10))`, or `vals=` on a
+  parameter).
+
+These declarations live on the driver because that is where the knowledge
+is. They are checked inside the instrument object, so they hold however the
+method is reached. Details are in [Instruments & drivers](instruments.md).
+
+## Layer 2: the station
+
+A *station* is the set of instruments listed in a PC's `flex.toml`, as live
+objects. `flex serve` hosts the station as a server. That is the one process
+that holds the connections, and four rules apply to every request it
+receives:
+
+1. **Access.** By default it listens on this PC only. With `[server] token`
+   set it listens on the network and requires the token.
+2. **One command at a time per instrument.** Instruments run in parallel;
+   commands to the same instrument queue.
+3. **Limits.** The driver's limits and the station's own
+   (`[instruments.<name>.limits]`) are checked before anything is sent.
+   Clients can call the driver's operations, never its raw transport.
+4. **Lease.** While a run is in progress it holds a lease on the station.
+   Writes from anyone else are refused; reads are not.
+
+The **runner** is part of the same process. It accepts a script that defines
+`run(station, **params)`, executes it in a subprocess, and keeps its source,
+parameters, log and result. A run outlives the notebook or terminal that
+submitted it. If a run fails, is aborted, or its process dies, the station
+puts every instrument in its **safe state**, which is declared per instrument
+in the driver or in `flex.toml`.
+
+Scripts and notebooks get the station with `flex.open_station()`. If the
+server is running they are connected to it; if not, the instruments are built
+in the calling process. The object returned is used the same way in both
+cases. Details are in [The station](station.md).
+
+## Layer 3: experiments
+
+An `Experiment` is a session: it records who started it, on which station,
+with which instruments, and it owns the log file. A `Measurement` is one data
+file plus one record. `Scan` drives one or more sweep axes and records a row
+at every point, with cleanup that runs if the scan is interrupted.
+
+Three interfaces keep this layer independent of where data goes:
+
+- `MetadataStore`: SQLite by default, PostgreSQL for a lab database.
+- `DataWriter`: HDF5 by default, TDMS for LabVIEW tooling.
+- `StorageBackend`: local files by default, Nextcloud as an option.
+
+A failure of the metadata store or of an upload is logged and does not stop
+a measurement. The data file on disk is the authoritative record. Details
+are in [Experiments & data](experiments.md).
+
+## Layer 4: interfaces
+
+The `flex` command, the tray app and the dashboard contain no logic of their
+own. Each is a client of the layers below: the dashboard's Station tab is a
+`RemoteStation`, its Runs tab is a `RunClient`, and `flex experiments` reads
+the metadata store. Anything they can do, a script can do with the same
+calls. Details are in [Dashboard & CLI](dashboard.md).
+
+## Shared services
+
+**Configuration.** One file, `flex.toml`, describes a PC: its instruments and
+the settings of every service. No file at all is a valid configuration. See
+[Configuration](configuration.md).
+
+**Component registry.** The configuration names components by short name
+(`"postgres"`, `"tdms"`, `"levylab.lockin"`). `flex.components` resolves a
+name to a class through a fixed table of plain dictionaries, one per kind of
+component:
 
 ```
-flex-core[visa]          # pyvisa
-flex-core[serial]        # pyserial
-flex-core[postgres]      # psycopg
-flex-core[tdms]          # npTDMS
-flex-core[app]           # pystray, pillow: the tray app
-flex-core[all]           # all of the above
-flex-drivers[windows]    # pythonnet, pywin32: the Newport and Ophir drivers
+[data] writer = "hdf5"
+   → flex.datatypes:WRITERS["hdf5"]
+   → "flex.datatypes.hdf5:HDF5Writer"
+   → the class, constructed with the section's remaining keys
 ```
 
-pyzmq is a core dependency, not an extra.
+Registries that belong to optional packages are skipped when the package is
+not installed, and the error for a missing component names the package that
+provides it. There are no entry points and no import-time registration.
 
-## What lives in flex-core
+**Events.** A small synchronous publish/subscribe bus. Parameter reads and
+writes, and the experiment lifecycle, are published on it. Subscriber errors
+are logged and never propagate into a measurement.
 
-- **Instrument model** — the `Instrument` base class and `Parameter`
-  (see [Instruments & drivers](instruments.md)), plus the protocol bases
-  (`VISAInstrument`, `ZMQInstrument`, `TCPInstrument`, `SerialInstrument`).
-- **Configuration** — the `FlexConfig` model, loaded from one `flex.toml`
-  per PC (see [Configuration & instruments](configuration.md)).
-- **Data interfaces** — `DataWriter` (HDF5 default, TDMS for LabVIEW) and
-  `StorageBackend` (local default, Nextcloud opt-in).
-- **Metadata interface** — the `MetadataStore` ABC and its record dataclasses,
-  with SQLite (default) and PostgreSQL backends (see
-  [Metadata records](experiments.md#metadata-records)).
-- **EventBus** — small synchronous pub/sub for lifecycle hooks
-  (see [Experiments & data](experiments.md#hooks-and-events)).
-- **Dashboard & CLI** — thin UIs over the above.
+## A request, end to end
 
-## Name resolution
+A run calls `station.lockin.set_ao_amplitude(1, 0.01)`:
 
-Configuration refers to components by short name; `flex.components` turns
-the name into a class through a fixed registry table:
+1. The run's `station` is a `RemoteStation`. The call becomes a JSON-RPC
+   request `call {instrument: "lockin", method: "set_ao_amplitude", args: [1, 0.01]}`
+   carrying the run's lease.
+2. The server checks the token if one is set, that `set_ao_amplitude` is an
+   operation of the lock-in driver, and that the request holds the lease,
+   since the operation is a write.
+3. The request is queued on the lock-in's worker thread.
+4. The worker calls the driver method. Limits on its arguments are checked
+   first. The driver then sends `setAO_Amplitude` to the lock-in application.
+5. The server replies to the run and publishes an `instrument.call` event
+   recording what was done.
 
-```
-[data] writer = "hdf5"                          # config: a short name
-        │
-        ▼
-flex.components._REGISTRIES["writer"]           # → flex.datatypes:WRITERS
-        │
-        ▼
-WRITERS["hdf5"] → "flex.datatypes.hdf5:HDF5Writer"   # a "module:Class" ref
-        │
-        ▼
-import flex.datatypes.hdf5; HDF5Writer          # instantiated with the
-                                                # section's remaining options
-```
+A notebook that calls the same method goes through the same five steps. With
+a run in progress it is refused at step 2.
 
-Each registry is a plain module-level dict. Registries provided by optional
-packages (`flex_drivers:CATALOG`, `flex_nextcloud:STORAGE`,
-`flex_asana:COMMS`) are skipped when the package isn't installed, and a
-missing component's error message names the package that provides it. There
-is no plugin framework, no entry points, no registration side effects.
+## Processes and ports on a lab PC
 
-## The station server
+FLEX runs as one process per PC. It holds the station server, the runner
+and the dashboard, and each run executes in a subprocess of it.
 
-A `Station` is the `[instruments.*]` set of flex.toml as a live object. It
-runs in-process (`Station.load()` in a notebook) or as a long-running
-server:
+| Process | Started by | Listens on |
+|---|---|---|
+| FLEX (`flex serve`, or `flex app` for the same as a desktop app: tray icon, own window, no console) | the user, or Windows startup | 29500 station requests, 29501 station events; 29510 runner, 29511 run events; 8756 dashboard, this PC only |
+| One subprocess per run | the runner | nothing |
 
-```
-flex.toml ──► Station ──┬── notebook mode:   station.lockin.gate(0.5)
-                        └── server mode:     `flex serve`
-                                               ├─ ZMQ ROUTER: JSON-RPC commands
-                                               └─ ZMQ PUB:    event stream
+The station and runner ports are set in `[server]` and `[runner]`, the
+dashboard port with `--port`.
 
-other PC:  station = flex.connect("tcp://bench-pc:29500")
-           station.lockin.gate(0.5)   # RemoteInstrument proxy — identical API
-           station.subscribe(print)   # live parameter events
-```
+The station can be stopped and started inside the process, from the
+dashboard or the tray menu, while the dashboard stays up. That is how an
+edited `flex.toml` is applied. If the station cannot start, for example
+because the configuration lists no instruments, the process keeps running
+and the dashboard shows the reason.
 
-Two ideas carry the design:
+## Design decisions
 
-1. **One event stream.** Every parameter read/set is an event
-   `(seq, parameter, value, unit, ts)` on the station bus, published over
-   ZMQ PUB; the DB logger, live dashboard, and remote monitors are all just
-   subscribers. The stream is monitoring, not the data record — data files
-   and the metadata store stay authoritative, so dropped events are
-   harmless.
-2. **Local and remote instruments share one API.** `RemoteInstrument`
-   mirrors `Instrument` (parameters and public methods are built from the
-   server's `describe`), so `flex-exp` code runs unchanged either way. The
-   wire protocol is the same JSON-RPC dialect the LevyLab LabVIEW
-   Instrument-Framework speaks — one protocol for the whole lab, and any
-   IF-compatible client can talk to a FLEX server.
+**One owner of the hardware.** Serial and VISA devices accept one connection,
+and even where several are possible, two programs commanding one instrument
+is how samples get damaged. The station server is the single owner, and
+`open_station()` routes everyone to it.
 
-Commands for different instruments run concurrently (a worker per
-instrument); commands for the same instrument are serialized, since
-hardware isn't reentrant.
+**Rules belong to the station, not to scripts.** Limits, the lease and the
+safe state are enforced where the hardware is. A script cannot forget them
+or work around them, which matters most when the script was written by
+someone new, or generated.
 
-## The runner
+**One wire protocol.** The station server speaks the same JSON-RPC over ZMQ
+as the LevyLab LabVIEW Instrument Framework. A FLEX station can be driven by
+any Instrument-Framework client, and FLEX drives Instrument-Framework
+applications with the same code it uses for its own servers.
 
-`flex serve` also runs experiment scripts for its station (`[runner] enabled`,
-on by default; turn it off on a PC that only hosts instruments), so a run
-outlives whoever started it. A script defines `run(station, **params)`; `station`
-connects to every server in `[runner] servers` (several PCs, one namespace —
-instrument names must be unique). Each run executes in its own subprocess,
-one at a time, and its script source, params, log and result are kept under
-`<data root>/runs/`.
+**Local and remote look the same.** `RemoteInstrument` is built from the
+server's description of the driver, so experiment code does not change when
+the instruments move from the notebook's process to the server.
 
-```
-flex run sweep.py -p points=50     # submit and follow the log
-flex runs                          # recent runs
-flex abort                         # the script's finally-blocks run
-```
+**The event stream is for watching, not for record keeping.** Events can be
+dropped without consequence. Data files and the metadata store are the
+record.
 
-Abort is graceful first (the script can leave the hardware safe), then a kill
-after 10 s. Commands to one instrument queue behind each other, so a driver method that
-blocks for minutes (`lockin_sweep`) also blocks the abort's own cleanup calls to that
-instrument: start long operations without blocking and wait for them in the script. Stopping `flex serve` aborts a running script while the station
-still answers; a server that died mid-run marks the leftover record
-`interrupted`. Events (`run.status`, `run.log`) stream on port+1 (default
-29510/29511).
+**No plugin framework.** Registries are dictionaries, components are named
+in the configuration, and a private driver needs only a `"module:Class"`
+reference.
 
-The runner executes whatever script it is sent, so by default it listens on
-this PC only. Set `[runner] token` to open it to the LAN (e.g. for a marimo
-hub on another machine); every call except the connect check must then carry
-the token (`RunClient(address, token=...)`).
+## Known limits
 
-While a run lasts it holds a lease on every station server it controls: those
-servers refuse writes (parameter sets and driver methods not named `get*`,
-`read*`, `idn*`) from anyone but the run, and say which run holds them. Reads
-stay open. The run renews the lease as it goes, so a crashed runner frees the
-station within 30 s. To take over, abort the run.
-
-## The tray app
-
-`flex app` (needs `flex-core[app]`; the installer includes it) puts a FLEX
-icon in the system tray and serves the [dashboard](dashboard.md) on
-`http://127.0.0.1:8756`; clicking the icon opens it. It starts `flex serve` in the
-background without a console window if it isn't already running, and shows
-the station and runner status (icon colour, and the dashboard header with
-Start / Restart / Stop). The tray app is the master: "Quit FLEX" stops the
-station as well, aborting a run in progress first. "Start with Windows" in the tray menu adds it to the Startup folder.
-
-The daemon logs to `<data root>/serve.log`, including any crash. Start the
-app without a console by running it with `pythonw -m flex app`.
-
-## Installation
-
-None of these packages are on PyPI. Everything installs **editable** from a
-checkout:
-
-- the installer (`install.ps1`) clones the `v2` branch to
-  `%LOCALAPPDATA%\flex\src` and installs `flex-core[visa,app]`, `flex-exp`,
-  `flex-drivers` and `flex` from it; `git pull` there (or rerunning the
-  installer) updates FLEX;
-- opt-in packages come from the same checkout:
-  `pip install -e "$env:LOCALAPPDATA\flex\src\packages\flex-nextcloud"`;
-- in a development clone (a uv workspace), `uv sync` installs everything, or
-  `pip install -e packages/<name>`.
-
-Extras pass through: `-e "packages/flex-core[postgres]"` installs the base
-package with its PostgreSQL dependencies.
+- A station controls the instruments of one PC. A run cannot hold leases on
+  several stations. An instrument on another PC that speaks ZMQ can still be
+  listed by its address.
+- Limits check single values. There is no limit on step size or ramp rate.
+- `simulate = true` replaces an instrument with a generic stand-in that does
+  not have the driver's operations, so it does not dry-run a real script.
+- The token is a shared secret sent in clear over the lab network. It keeps
+  out accidents and bystanders, not an attacker who can read the traffic.
+- Drivers do not define a safe state themselves. It is set per station in
+  `flex.toml`, because what is safe depends on what is connected.
+- This version has been tested against simulated instruments and fake
+  Instrument-Framework servers. The [hardware checklist](../hardware-checklist.md)
+  has to be completed on a real station before it replaces v1.

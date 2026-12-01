@@ -35,14 +35,14 @@ a real one to run it on hardware.
 
 - **[Quickstart](quickstart.md)** — install and run your first experiment in
   five minutes.
-- **[Concepts](concepts/architecture.md)** — how the pieces fit together:
-  packages, instruments, experiments, configuration, the dashboard.
+- **[Concepts](concepts/architecture.md)**: the architecture and each of its
+  layers: instruments, the station, experiments, configuration, the dashboard.
 - **[Tutorials](tutorials/write-a-driver.md)** — write a driver, set up a
   LevyLab station.
 - **[Reference](reference/drivers/index.md)** — every driver and integration,
   generated from the code.
-- **[Migrating from v1](migration-v1-to-v2.md)** — v1 stays on the `main`
-  branch; this maps every v1 concept to its v2 home.
+- **[Migrating from v1](migration-v1-to-v2.md)**: v1 scripts run on v2
+  unchanged; this page lists what differs and maps v1 names to v2.
 
 ## The short version
 
@@ -52,5 +52,6 @@ a real one to run it on hardware.
 | run a sweep safely | `Scan` + `sweep`: Ctrl-C finalizes the file, marks the measurement aborted, runs your cleanup |
 | keep records | every experiment and measurement is recorded (SQLite by default, PostgreSQL for labs) |
 | share a lab setup | one [flex.toml](concepts/configuration.md) per PC: services + instruments in a single file |
+| protect the hardware | [limits](concepts/station.md#limits) per driver and per station, a run lease, and a [safe state](concepts/station.md#safe-state) applied when a run fails |
 | run scripts unattended | `flex run script.py` hands a script to the PC's runner; it outlives your session |
 | manage it all visually | `flex app` — a tray icon that runs the station and serves the [dashboard](concepts/dashboard.md): live instruments, runs, config, drivers, experiments |

@@ -37,7 +37,8 @@ See [Write a driver](../tutorials/write-a-driver.md) for both in context.
 
 | Command | Does |
 |---|---|
-| `flex serve` | Host this PC's `[instruments.*]` as a station server: JSON-RPC commands on `[server] port` (default 29500), event stream on port+1, background logging of `log = [...]` parameters to the DB. Also runs the script runner (`[runner] port`, default 29510) unless `[runner] enabled = false`. `--config <path>` picks the config; `--quiet` suppresses console output (the log is `<data root>/serve.log`). Connect with `flex.connect("tcp://<host>:29500")`. |
+| `flex serve` | Run this PC's station in one process: the `[instruments.*]` as a server (`[server] port`, default 29500, events on port+1), the script runner (`[runner] port`, default 29510, unless `[runner] enabled = false`), and the dashboard on `http://127.0.0.1:8756`. The station listens on this PC only unless `[server] token` is set. `--config <path>` picks the config; `--no-dashboard` leaves the dashboard out; `--port` moves it; `--quiet` suppresses console output (the log is `<data root>/serve.log`). Ctrl-C stops everything. |
+| `flex safe` | Put every instrument of the station in its safe state. Accepted during a run. `--address` targets another station. |
 | `flex monitor [parameter]` | Browse background-logged values (newest first, `--last <n>`). `--follow` streams live events from a running server instead (`--address` for a remote one). |
 | `flex run <script.py>` | Submit a script defining `run(station, **params)` to the runner and print its log until it ends. `-p key=value` passes a parameter (JSON if it parses); `--entry` names another function; `--detach` returns right after submitting; `--address` targets another runner. Ctrl-C detaches; the run continues. |
 | `flex runs` | List recent runs (`--last <n>`, default 10; `--address`). |
@@ -47,5 +48,6 @@ See [Write a driver](../tutorials/write-a-driver.md) for both in context.
 
 | Command | Does |
 |---|---|
-| `flex app` | The tray app: starts `flex serve` in the background and serves the [dashboard](../concepts/dashboard.md) on `http://127.0.0.1:8756` (`--port` changes it). If it is already running, opens the dashboard. Needs `flex-core[app]`; `pythonw -m flex app` runs it without a console. |
+| `flex app` | `flex serve` as a desktop app: the same single process, with a tray icon and the dashboard in its own window. Closing the window hides it; the tray menu opens it again, opens the dashboard in a browser, restarts or stops the station, sets it to start with Windows, and quits. `--hidden` starts with the tray icon only; `--config <path>` picks the config; `--port` moves the dashboard. Starting it while FLEX is already running never starts a second station: the running app's window comes to the front, or, if FLEX was started with `flex serve`, a window opens onto it. Needs `flex-core[app]`; `pythonw -m flex app` runs it without a console. |
+| `flex shortcuts` | Create a FLEX shortcut in the Start Menu and on the Desktop that starts `flex app` with a double click, without a console (Windows). The installer runs this. `--no-desktop` skips the Desktop; `--remove` deletes them. |
 | `flex version` | Show the version of every installed FLEX package. |

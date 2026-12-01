@@ -80,15 +80,14 @@ class LogsConfig(_Section):
 
 class ServerConfig(_Section):
     port: int = 29500  # events published on port + 1
+    #: Without a token the station and its runner listen on this PC only. With
+    #: one they listen on the network and every request must carry it.
+    token: str = ""
 
 
 class RunnerConfig(_Section):
     enabled: bool = True  # `flex serve` also runs scripts for this station
     port: int = 29510  # events published on port + 1
-    #: without a token only this PC can reach the runner; with one, the whole LAN can
-    token: str = ""
-    #: station servers that submitted scripts control; default: this PC's own
-    servers: list[str] = Field(default_factory=list)
     #: seconds a script waits for one station-server call (e.g. a blocking sweep)
     call_timeout: float = 120.0
 
@@ -99,6 +98,10 @@ class InstrumentConfig(_Section):
     simulate: bool = False
     log: list[str] = Field(default_factory=list)  # parameters flex serve logs to the DB
     log_interval: float = 60.0  # seconds between logged reads
+    #: station limits on top of the driver's: {"parameter" | "method.argument": [min, max]}
+    limits: dict[str, Any] = Field(default_factory=dict)
+    #: the safe state: {"parameter": value} or {"method": [arguments]}, applied in order
+    safe: dict[str, Any] = Field(default_factory=dict)
 
     def build(self, name: str):
         """Instantiate this entry: the driver class, or — with
@@ -112,7 +115,14 @@ class InstrumentConfig(_Section):
             raise ValueError(f"Instrument '{name}' has no driver (and simulate is off)")
         cls = components.resolve_driver(self.driver)
         args = (self.address,) if self.address else ()
-        return cls(name, *args, **self.options())
+        instrument = cls(name, *args, **self.options())
+        try:
+            instrument.apply_limits(self.limits)
+            instrument.apply_safe(self.safe)
+        except Exception:
+            instrument.close()  # a station rule that does not apply: do not run without it
+            raise
+        return instrument
 
 
 class FlexConfig(BaseModel):

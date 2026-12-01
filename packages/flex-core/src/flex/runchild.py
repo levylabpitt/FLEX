@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import _thread
 import json
+import os
 import runpy
 import sys
 import threading
@@ -48,9 +49,10 @@ def main(run_dir: str) -> int:
         fn = namespace.get(spec["entry"])
         if not callable(fn):
             raise NameError(f"The script defines no function '{spec['entry']}'")
-        from flex.client import StationGroup
+        from flex.client import RemoteStation
 
-        station = StationGroup(spec["servers"], timeout=spec["call_timeout"], lease=spec["lease"])
+        station = RemoteStation(spec["station"], timeout=spec["call_timeout"],
+                                token=os.environ.get("FLEX_STATION_TOKEN", ""), lease=spec["lease"])
         outcome["result"] = fn(station, **spec["params"])
     except KeyboardInterrupt:
         outcome["error"] = "aborted"

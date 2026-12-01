@@ -16,25 +16,30 @@ if TYPE_CHECKING:
     from flex.instrument import Instrument as Instrument
     from flex.instrument import Parameter as Parameter
     from flex.instrument import SimulatedInstrument as SimulatedInstrument
+    from flex.instrument import limits as limits
+    from flex.instrument import read as read
+    from flex.instrument import write as write
     from flex.log import get_logger as get_logger
     from flex.protocols import SerialInstrument as SerialInstrument
     from flex.protocols import TCPInstrument as TCPInstrument
     from flex.protocols import VISAInstrument as VISAInstrument
     from flex.protocols import ZMQInstrument as ZMQInstrument
     from flex.station import Station as Station
+    from flex.station import open_station as open_station
     from flex_exp import CESession as CESession
     from flex_exp import Experiment as Experiment
     from flex_exp import Measurement as Measurement
     from flex_exp import Scan as Scan
     from flex_exp import sweep as sweep
 
-__version__ = "2.0.0a1"
+__version__ = "2.0.0b1"
 
 __all__ = [
     "CESession", "EventBus", "Experiment", "FlexConfig", "Instrument",
     "Measurement", "Parameter", "RemoteStation", "Scan", "SerialInstrument",
     "SimulatedInstrument", "Station", "TCPInstrument", "VISAInstrument",
-    "ZMQInstrument", "connect", "get_logger", "load_config", "sweep",
+    "ZMQInstrument", "connect", "get_logger", "limits", "load_config", "open_station",
+    "read", "sweep", "write",
 ]
 
 _LAZY = {
@@ -47,6 +52,10 @@ _LAZY = {
     "Parameter": "flex.instrument",
     "SimulatedInstrument": "flex.instrument",
     "Station": "flex.station",
+    "open_station": "flex.station",
+    "limits": "flex.instrument",
+    "read": "flex.instrument",
+    "write": "flex.instrument",
     "connect": "flex.client",
     "RemoteStation": "flex.client",
     "VISAInstrument": "flex.protocols",

@@ -276,7 +276,15 @@
     Write-Host "  ===============================================" -ForegroundColor Green
     Ok "FLEX $($verify.Output) installed successfully."
     Write-Host "  ===============================================" -ForegroundColor Green
+    # --- 9. Shortcuts: FLEX in the Start Menu and on the Desktop ----------------
+    $links = Invoke-Exe $py @('-m', 'flex', 'shortcuts')
     Write-Host ""
-    Write-Host "  Start it:  pythonw -m flex app   (tray icon; tick 'Start with Windows')" -ForegroundColor Gray
+    if ($links.ExitCode -eq 0) {
+        Write-Host "  Start it:  double-click FLEX on the Desktop or in the Start Menu." -ForegroundColor Gray
+        Write-Host "             (tray icon and window; tick 'Start with Windows' in the tray menu)" -ForegroundColor Gray
+    } else {
+        Warn "Shortcuts could not be created: $($links.Output)"
+        Write-Host "  Start it:  pythonw -m flex app   (tray icon; tick 'Start with Windows')" -ForegroundColor Gray
+    }
     Write-Host ""
 }

@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import math
+import random
+import time
 from collections.abc import Callable
 from typing import Any
 
 from flex.instrument.base import Instrument
-from flex.instrument.parameter import Parameter
+from flex.instrument.parameter import Enum, Numbers, Parameter
+from flex.instrument.rules import limits, read
 
 
 class SimulatedInstrument(Instrument):
@@ -52,3 +56,61 @@ class SimulatedInstrument(Instrument):
             unit=unit,
             vals=vals,
         )
+
+
+class DemoSource(SimulatedInstrument):
+    """A made-up source-measure unit with a detector, for trying FLEX without
+    hardware: ``driver = "flex.instrument.simulated:DemoSource"`` in flex.toml.
+
+    It has what a real driver has: parameters with units and limits, operations
+    that read and that write, and a safe state. The readings are computed.
+    """
+
+    def __init__(self, name: str = "demo", address: str = "", **kwargs: Any):
+        super().__init__(name, **kwargs)
+        self._address = address or f"sim://{name}"
+        self._started = time.monotonic()
+        self.voltage = self.add_sim_parameter("voltage", unit="V", vals=Numbers(-10, 10))
+        self.output = self.add_sim_parameter("output", initial="off", vals=Enum("on", "off"))
+        self.current = self.add_parameter("current", getter=self._current, unit="A",
+                                          doc="Current through a 1 kOhm load")
+        self.temperature = self.add_parameter("temperature", getter=self._temperature, unit="K")
+        self.spectrum = self.add_parameter("spectrum", getter=self._spectrum,
+                                           doc="Detector trace, 200 points")
+
+    def _current(self) -> float:
+        if self.values["output"] != "on":
+            return 0.0
+        return self.values["voltage"] / 1e3 * (1 + random.gauss(0, 0.002))
+
+    def _temperature(self) -> float:
+        return 4.2 + 0.05 * math.sin((time.monotonic() - self._started) / 20) + random.gauss(0, 0.004)
+
+    def _spectrum(self) -> list[float]:
+        centre = 100 + 30 * math.sin((time.monotonic() - self._started) / 15)
+        height = 0.2 + abs(self.values["voltage"]) / 10
+        return [height * math.exp(-((i - centre) / 12) ** 2) + random.gauss(0, 0.01) for i in range(200)]
+
+    @limits(target=(-10, 10), rate=(0.01, 5))
+    def ramp(self, target: float, rate: float = 1.0) -> None:
+        """Ramp the voltage to ``target`` volts at ``rate`` volts per second."""
+        start = self.values["voltage"]
+        steps = max(1, int(abs(target - start) / rate * 10))
+        for i in range(1, steps + 1):
+            self.voltage(start + (target - start) * i / steps)
+            time.sleep(0.1)
+
+    @read
+    def measure_iv(self, points: int = 11) -> dict[str, list[float]]:
+        """The current at ``points`` voltages between 0 and the present voltage."""
+        top = self.values["voltage"]
+        volts = [top * i / max(points - 1, 1) for i in range(points)]
+        return {"voltage": volts, "current": [v / 1e3 for v in volts]}
+
+    def reset(self) -> None:
+        """Output off and voltage to zero."""
+        self.safe()
+
+    def safe(self) -> None:
+        self.output("off")
+        self.voltage(0.0)

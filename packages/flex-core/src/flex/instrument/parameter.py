@@ -25,6 +25,11 @@ class Numbers:
         if not (self.min <= value <= self.max):
             raise ValueError(f"{value} is outside [{self.min}, {self.max}]")
 
+    def describe(self) -> dict[str, Any]:
+        """Plain data for ``describe``; an open side is ``None`` (JSON has no infinity)."""
+        return {"min": None if math.isinf(self.min) else self.min,
+                "max": None if math.isinf(self.max) else self.max}
+
     def __repr__(self) -> str:
         return f"Numbers({self.min}, {self.max})"
 
@@ -40,8 +45,34 @@ class Enum:
             allowed = ", ".join(map(repr, self.values))
             raise ValueError(f"{value!r} is not one of: {allowed}")
 
+    def describe(self) -> dict[str, Any]:
+        return {"one_of": list(self.values)}
+
     def __repr__(self) -> str:
         return f"Enum{self.values!r}"
+
+
+class Both:
+    """Two validators that must both pass: a driver's limit and a station's on top."""
+
+    def __init__(self, first: Any, second: Any):
+        self.first, self.second = first, second
+
+    def validate(self, value: Any) -> None:
+        self.first.validate(value)
+        self.second.validate(value)
+
+    def describe(self) -> dict[str, Any]:
+        """The tighter of the two where they can be combined, else the station's."""
+        a, b = self.first.describe(), self.second.describe()
+        if "one_of" in a or "one_of" in b:
+            return b
+        lows = [v for v in (a["min"], b["min"]) if v is not None]
+        highs = [v for v in (a["max"], b["max"]) if v is not None]
+        return {"min": max(lows, default=None), "max": min(highs, default=None)}
+
+    def __repr__(self) -> str:
+        return f"Both({self.first!r}, {self.second!r})"
 
 
 class Parameter:
@@ -78,6 +109,21 @@ class Parameter:
     @property
     def full_name(self) -> str:
         return f"{self.instrument.name}.{self.name}" if self.instrument else self.name
+
+    def limit(self, validator: Any) -> None:
+        """Add a validator on top of the one the driver declared."""
+        self.vals = validator if self.vals is None else Both(self.vals, validator)
+
+    def describe(self) -> dict[str, Any]:
+        """What a client needs to know to use this parameter."""
+        return {
+            "unit": self.unit,
+            "gettable": self.gettable,
+            "settable": self.settable,
+            "limits": self.vals.describe() if self.vals is not None else None,
+            "doc": self.__doc__ or "",
+            "cache": self.cache,
+        }
 
     @property
     def gettable(self) -> bool:

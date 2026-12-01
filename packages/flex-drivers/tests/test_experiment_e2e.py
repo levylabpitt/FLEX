@@ -71,7 +71,7 @@ def stack(tmp_path, monkeypatch):
                        "ppms": PPMS(address=ppms_app.address)}, name="ppms-pc")
     server = StationServer(station)
     server.start()
-    runner = RunServer([f"tcp://127.0.0.1:{server.port}"], root=tmp_path / "runs")
+    runner = RunServer(f"tcp://127.0.0.1:{server.port}", root=tmp_path / "runs")
     runner.start()
     client = RunClient(f"tcp://127.0.0.1:{runner.port}", timeout=3.0)
     yield bench, lockin_app, ppms_app, client, tmp_path
@@ -148,7 +148,7 @@ def mnk(tmp_path, monkeypatch):
                        "transport": TransportServer(address=transport_app.address)}, name="mnk")
     server = StationServer(station)
     server.start()
-    runner = RunServer([f"tcp://127.0.0.1:{server.port}"], root=tmp_path / "runs")
+    runner = RunServer(f"tcp://127.0.0.1:{server.port}", root=tmp_path / "runs")
     runner.start()
     with RunClient(f"tcp://127.0.0.1:{runner.port}", timeout=3.0) as client:
         yield magnet_app, transport_app, client, tmp_path

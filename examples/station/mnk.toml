@@ -16,3 +16,20 @@ address = "tcp://localhost:15260"
 [instruments.magnet]
 driver = "levylab.oxford1820"
 address = "tcp://localhost:21212"
+
+# Station rules (see docs/concepts/station.md). Limits are checked before a
+# value reaches the instrument; the safe state is applied when a run fails, is
+# aborted, or dies. Adjust both to what is connected, then uncomment.
+#
+# [instruments.lockin.limits]
+# "set_ao_amplitude.value" = [0, 0.1]     # V
+# "set_ao_dc.value" = [-1, 1]             # V
+#
+# [instruments.lockin.safe]
+# set_ao_amplitude = [1, 0]               # channel 1 excitation to 0 V
+
+# By default the station and its runner listen on this PC only. A token opens
+# them to the network; put it in this PC's own config, not in a shared file.
+#
+# [server]
+# token = "a-long-random-string"

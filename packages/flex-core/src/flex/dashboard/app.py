@@ -1,4 +1,4 @@
-"""The dashboard's HTTP API, served by the tray app.
+"""The dashboard's HTTP API, served by the FLEX process (see :mod:`flex.host`).
 
 The Station tab connects to this PC's station server or any other PC's,
 builds instrument panels from its ``describe``, and bridges its event stream
@@ -10,29 +10,37 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+import socket
 import threading
 import tomllib
 from importlib.resources import files
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from flex import __version__ as flex_version
-from flex import components, daemon
+from flex import components
 from flex.client import connect
-from flex.config import USER_CONFIG, FlexConfig, find_config, load_config
+from flex.config import USER_CONFIG, FlexConfig, find_config
+from flex.host import Host
 from flex.log import get_logger
 from flex.protocols.zmq import ZMQInstrumentError
 from flex.runner import RunClient
 
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+_LOCAL_NAMES = {"127.0.0.1", "localhost", "::1"}  # as urlsplit reports them
 _HOST = re.compile(r"^[\w.\-]+$")
 
 
 class ConfigText(BaseModel):
     text: str
+
+
+class StationOp(BaseModel):
+    address: str
 
 
 class ParamOp(BaseModel):
@@ -50,7 +58,8 @@ class _StationHub:
     websocket clients. One ZMQ link per server, guarded by a lock (REQ is
     lockstep and dashboard requests run on a thread pool)."""
 
-    def __init__(self):
+    def __init__(self, config):
+        self.config = config  # () -> FlexConfig
         self.loop: asyncio.AbstractEventLoop | None = None
         self.log = get_logger("dashboard.stations")
         self._connections: dict[str, tuple[Any, threading.Lock]] = {}
@@ -61,7 +70,12 @@ class _StationHub:
         with self._lock:
             entry = self._connections.get(address)
             if entry is None:
-                conn = connect(address, timeout=3.0)
+                # this PC's token goes to this PC's station only, never to another host
+                parts = urlsplit(address)
+                cfg = self.config()
+                local = parts.hostname in _LOCAL_NAMES and parts.port == cfg.server.port
+                conn = connect(address, timeout=3.0, token=cfg.server.token if local else "",
+                               client=f"dashboard on {socket.gethostname()}")
                 conn.subscribe(lambda e, a=address: self._fan_out(e, a), events=("",))
                 entry = self._connections[address] = (conn, threading.Lock())
             return entry
@@ -99,8 +113,19 @@ class _StationHub:
             self.drop(address)
 
 
-def create_app() -> FastAPI:
-    hub = _StationHub()
+def create_app(host: Host | None = None) -> FastAPI:
+    """``host``: the process's station host, which the header's Start / Restart /
+    Stop and a saved configuration act on. Without one the station shows as stopped."""
+    host = host or Host()
+
+    def config() -> FlexConfig:
+        """The configuration of the host this dashboard belongs to (`flex serve --config`)."""
+        return host.read_config()
+
+    def config_file():
+        return find_config(host.config_path)
+
+    hub = _StationHub(config)
 
     @contextlib.asynccontextmanager
     async def _lifespan(app: FastAPI):
@@ -126,25 +151,27 @@ def create_app() -> FastAPI:
     # -- stations ------------------------------------------------------------
 
     @app.get("/api/stations")
-    def station(host: str = "", port: int = 0):
-        """Describe a station server: the one at ``host:port``, or this PC's own."""
-        local_port = load_config().server.port
+    def station(host: str = "", port: int = 0, keep: bool = False):
+        """Describe a station server: the one at ``host:port``, or this PC's own.
+        ``keep`` reuses the open connection, for the page's periodic refresh."""
+        local_port = config().server.port
         host, port = host or "localhost", port or local_port
         view = {"host": host, "port": port, "local": host in _LOCAL_HOSTS and port == local_port}
         address = f"tcp://{host}:{port}"
         try:
             if not _HOST.match(host) or not 0 < port < 65536:
                 raise ValueError("Not a valid address")
-            hub.drop(address)  # reconnect: the station may have restarted with other instruments
+            if not keep:
+                hub.drop(address)  # reconnect: the station may have restarted with other instruments
             conn, lock = hub.connection(address)
             with lock:
-                info = conn.describe()
+                info = conn.describe(methods=True)
         except Exception as e:
             hub.drop(address)
             return {**view, "address": address, "ok": False, "error": str(e)}
         return {**view, "address": address, "ok": True, "station": info["station"],
                 "instruments": info["instruments"], "failed": info.get("failed", {}),
-                "lease": info.get("lease")}
+                "lease": info.get("lease"), "clients": info.get("clients", [])}
 
     @app.post("/api/stations/get")
     def station_get(op: ParamOp):
@@ -169,6 +196,17 @@ def create_app() -> FastAPI:
         except Exception as e:
             raise HTTPException(502, str(e)) from e
         return {"ok": True}
+
+    @app.post("/api/stations/safe")
+    def station_safe(op: StationOp):
+        """Put every instrument of a station in its safe state. Never refused by the station."""
+        try:
+            conn, lock = hub.connection(op.address)
+            with lock:
+                conn.safe()
+        except Exception as e:
+            raise HTTPException(502, str(e)) from e
+        return {"ok": True, "instruments": list(conn.instruments)}
 
     @app.websocket("/ws/events")
     async def ws_events(ws: WebSocket):
@@ -202,7 +240,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/config/raw")
     def config_raw():
-        source = find_config()
+        source = config_file()
         text = source.read_text(encoding="utf-8") if source else ""
         return {"path": str(source or USER_CONFIG), "text": text}
 
@@ -214,22 +252,22 @@ def create_app() -> FastAPI:
             FlexConfig.model_validate(tomllib.loads(body.text))
         except Exception as e:
             raise HTTPException(422, f"Invalid configuration: {e}") from e
-        state = daemon.status()
+        state = host.status()
         restart = state["station"] and not state["run"]
         if restart:
-            daemon.stop()
-        target = find_config() or USER_CONFIG
+            host.stop()
+        target = config_file() or USER_CONFIG
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(body.text, encoding="utf-8")
         if restart:
-            daemon.start()
+            host.start()
         return {"ok": True, "path": str(target), "restarted": restart, "run": state["run"]}
 
     # -- experiments -----------------------------------------------------
 
     @app.get("/api/experiments")
     def experiments(user: str = "", limit: int = 50):
-        store = load_config().build_db()
+        store = config().build_db()
         try:
             return [vars(e) for e in store.list_experiments(user=user or None, limit=limit)]
         finally:
@@ -237,7 +275,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/experiments/{experiment_id}")
     def experiment_detail(experiment_id: str):
-        store = load_config().build_db()
+        store = config().build_db()
         try:
             exp = store.get_experiment(experiment_id)
             if exp is None:
@@ -256,25 +294,36 @@ def create_app() -> FastAPI:
         finally:
             store.close()
 
-    # -- station daemon -------------------------------------------------------
+    # -- this PC's station ------------------------------------------------------
 
     @app.get("/api/app")
     def app_status():
-        return daemon.status()
+        return host.status()
+
+    @app.post("/api/app/show")
+    def app_show():
+        """Bring the desktop app's window to the front. ``shown`` is false when this
+        FLEX has no window (it was started with ``flex serve``)."""
+        show = getattr(host, "show_window", None)
+        if show is None:
+            return {"shown": False}
+        show()
+        return {"shown": True}
 
     @app.post("/api/app/{action}")
     def app_control(action: str):
         if action not in ("start", "stop", "restart"):
             raise HTTPException(404, f"No action '{action}'")
-        getattr(daemon, action)()
+        getattr(host, action)()
         return {"ok": True}
 
     # -- runs (this PC's runner) ------------------------------------------------
 
     def _runner(call):
-        cfg = load_config()
+        cfg = config()
         try:
-            with RunClient(f"tcp://127.0.0.1:{cfg.runner.port}", timeout=2.0, token=cfg.runner.token) as client:
+            with RunClient(f"tcp://127.0.0.1:{cfg.runner.port}", timeout=2.0,
+                           token=cfg.server.token) as client:
                 return call(client)
         except ZMQInstrumentError as e:
             raise HTTPException(409, str(e)) from None
@@ -294,6 +343,10 @@ def create_app() -> FastAPI:
         return _runner(lambda c: c.abort())
 
     # -- frontend -----------------------------------------------------------
+
+    @app.get("/icon.png")
+    def icon():
+        return Response(files("flex.dashboard").joinpath("icon.png").read_bytes(), media_type="image/png")
 
     @app.get("/", response_class=HTMLResponse)
     def index():

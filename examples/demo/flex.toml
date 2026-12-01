@@ -1,0 +1,47 @@
+# A station with no hardware, for trying FLEX and its dashboard:
+#
+#     flex serve --config examples/demo/flex.toml
+#
+# then open http://127.0.0.1:8756. The two instruments are simulated
+# (flex.instrument.simulated:DemoSource). The ports differ from the defaults so
+# that this does not collide with a real station on the same PC.
+
+[lab]
+name = "demo"
+station = "demo-bench"
+
+[data]
+root = "examples/demo/.data"
+
+[server]
+port = 39500
+
+[runner]
+port = 39510
+
+[instruments.source]
+driver = "flex.instrument.simulated:DemoSource"
+log = ["current", "temperature", "spectrum"]
+log_interval = 2
+
+[instruments.source.limits]
+voltage = [-5, 5]                 # tighter than the driver's -10 to 10
+"ramp.rate" = [0.01, 2]
+
+[instruments.source.safe]
+output = "off"
+voltage = 0
+
+[instruments.gate]
+driver = "flex.instrument.simulated:DemoSource"
+log = ["current"]
+log_interval = 5
+
+[instruments.gate.limits]
+voltage = [-2, 2]
+
+# An instrument that is not there, to show how a failure is reported.
+[instruments.magnet]
+driver = "levylab.oxford1820"
+address = "tcp://localhost:39999"
+timeout = 0.5

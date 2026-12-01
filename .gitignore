@@ -7,3 +7,4 @@ dist/
 /site/
 __*/
 packages/flex-asana/src/flex_asana/_generated_users.py
+examples/demo/.data/

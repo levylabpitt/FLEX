@@ -1,19 +1,26 @@
-"""Connect to a running Station server from any PC.
+"""Use a running station server, from this PC or another.
 
 ::
 
-    station = flex.connect("tcp://bench-pc:29500")
-    station.lockin.gate(0.5)                 # parameters: identical API
-    station.lockin.set_ao_dc(1, 0.5)         # any public driver method
-    station.subscribe(print)                 # live parameter events
+    station = flex.open_station()                      # this PC's station
+    station = flex.connect("tcp://bench-pc:29500", token="...")   # another PC's
 
-Remote instruments mirror the local Instrument API, so sweeps and
-experiments run unchanged against them.
+    station.lockin.set_ao_dc(1, 0.5)         # any operation of the driver
+    station.source.voltage(0.5)              # parameters: identical API
+    station.subscribe(print)                 # live events
+    station.safe()                           # everything to its safe state
+
+Remote instruments mirror the local :class:`~flex.instrument.Instrument` API,
+so sweeps and experiments run unchanged against them. Limits and the run
+lease are enforced by the server, not here.
 """
 
 from __future__ import annotations
 
+import getpass
 import json
+import os
+import socket
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -27,46 +34,51 @@ from flex.protocols.zmq import ZMQInstrument
 
 
 class RemoteInstrument(Instrument):
-    """Proxy for one instrument hosted by a Station server."""
+    """Proxy for one instrument hosted by a station server."""
 
-    def __init__(self, link: ZMQInstrument, name: str, info: dict, lease: str = ""):
+    def __init__(self, station: RemoteStation, name: str, info: dict):
         super().__init__(name)
-        self._link = link
-        self._lease = lease
+        self._station = station
         self._remote_class = info["class"]
-        self._address = f"{link.address}/{name}"
-        for method, doc in info.get("methods", {}).items():
-            if not hasattr(type(self), method):  # keep the proxy's own call/idn/close
-                setattr(self, method, self._remote_method(method, doc))
+        self._methods = info.get("methods", {})
+        self._address = f"{station.address}/{name}"
+        for method, meta in self._methods.items():
+            if not hasattr(type(self), method):  # keep the proxy's own idn/close/...
+                setattr(self, method, self._remote_method(method, meta))
         for pname, meta in info["parameters"].items():
-            getter = (lambda pn=pname: self._rpc("get", {"instrument": name, "parameter": pn})) \
-                if meta["gettable"] else None
-            setter = (lambda v, pn=pname: self._rpc("set", {"instrument": name, "parameter": pn, "value": v})) \
+            getter = (lambda pn=pname: self._rpc("get", parameter=pn)) if meta["gettable"] else None
+            setter = (lambda v, pn=pname: self._rpc("set", parameter=pn, value=v)) \
                 if meta["settable"] else None
-            param = self.add_parameter(pname, getter=getter, setter=setter, unit=meta.get("unit", ""))
+            param = self.add_parameter(pname, getter=getter, setter=setter,
+                                       unit=meta.get("unit", ""), doc=meta.get("doc", ""))
             if pname not in self.__dict__ and not hasattr(type(self), pname):
                 setattr(self, pname, param)
 
-    def _remote_method(self, method: str, doc: str):
+    def _remote_method(self, method: str, meta: dict):
         """A real method (so completion and ``?`` see it) that forwards to the driver."""
 
         def remote(*args: Any, **kwargs: Any) -> Any:
             return self.call(method, *args, **kwargs)
 
-        remote.__name__, remote.__doc__ = method, doc
+        remote.__name__ = method
+        remote.__doc__ = f"{meta.get('signature', method)}\n\n{meta.get('doc', '')}".rstrip()
         return remote
 
-    def _rpc(self, method: str, params: dict) -> Any:
-        return self._link.call(method, {**params, "lease": self._lease})
+    def _rpc(self, rpc: str, /, **params: Any) -> Any:
+        return self._station.request(rpc, instrument=self.name, **params)
 
     def call(self, method: str, *args: Any, **kwargs: Any) -> Any:
-        """Call any public method of the remote driver."""
-        return self._rpc(
-            "call", {"instrument": self.name, "method": method, "args": list(args), "kwargs": kwargs}
-        )
+        """Call an operation of the remote driver by name."""
+        return self._rpc("call", method=method, args=list(args), kwargs=kwargs)
 
     def idn(self) -> dict:
         return self.call("idn")
+
+    def methods(self) -> dict[str, dict[str, Any]]:
+        return self._methods
+
+    def make_safe(self) -> None:
+        self._rpc("safe")
 
     def __getattr__(self, attr: str):
         if attr.startswith("_"):
@@ -74,7 +86,7 @@ class RemoteInstrument(Instrument):
         return lambda *args, **kwargs: self.call(attr, *args, **kwargs)
 
     def __repr__(self) -> str:
-        return f"<RemoteInstrument '{self.name}' ({self._remote_class}) @ {self._link.address}>"
+        return f"<RemoteInstrument '{self.name}' ({self._remote_class}) @ {self._station.address}>"
 
 
 class Subscription:
@@ -89,20 +101,20 @@ class Subscription:
         self._thread.start()
 
     def _loop(self) -> None:
-        socket = zmq.Context.instance().socket(zmq.SUB)
-        socket.setsockopt(zmq.LINGER, 0)
-        socket.connect(self._address)
+        sub = zmq.Context.instance().socket(zmq.SUB)
+        sub.setsockopt(zmq.LINGER, 0)
+        sub.connect(self._address)
         for event in self._events:
-            socket.setsockopt_string(zmq.SUBSCRIBE, event)
+            sub.setsockopt_string(zmq.SUBSCRIBE, event)
         log = get_logger("client.sub")
         while not self._stop.is_set():
-            if socket.poll(100, zmq.POLLIN):
-                _, payload = socket.recv_multipart()
+            if sub.poll(100, zmq.POLLIN):
+                _, payload = sub.recv_multipart()
                 try:
                     self._fn(json.loads(payload))
                 except Exception:
                     log.exception("Event callback failed (ignored)")
-        socket.close(linger=0)
+        sub.close(linger=0)
 
     def stop(self) -> None:
         self._stop.set()
@@ -110,29 +122,56 @@ class Subscription:
 
 
 class RemoteStation:
-    """Proxies for every instrument of a running Station server."""
+    """Proxies for every instrument of a running station server.
 
-    def __init__(self, address: str, *, timeout: float = 5.0, lease: str = ""):
+    Args:
+        token: the server's ``[server] token``, when it has one.
+        lease: the lease a run holds on the station (set by the runner).
+        client: how this client is listed on the station; by default
+            ``user@host``, or the run when a runner started the script.
+    """
+
+    def __init__(self, address: str, *, timeout: float = 5.0, token: str = "", lease: str = "",
+                 client: str = ""):
+        self.address = address
+        self._auth = {key: value for key, value in (("auth", token), ("lease", lease)) if value}
+        self._auth["client"] = client or _who()
         self._link = ZMQInstrument("link", address, timeout=timeout)
-        info = self._link.call("describe", {"methods": True})
-        self.name = info["station"]
+        try:
+            info = self.request("describe", methods=True)
+        except Exception:
+            self._link.close()
+            raise
+        self.name: str = info["station"]
+        self.failed: dict[str, str] = info.get("failed", {})
         host = urlsplit(address).hostname or "localhost"
         self._pub_address = f"tcp://{host}:{info['pub_port']}"
         self._subscriptions: list[Subscription] = []
         self.instruments = {
-            name: RemoteInstrument(self._link, name, entry, lease)
-            for name, entry in info["instruments"].items()
+            name: RemoteInstrument(self, name, entry) for name, entry in info["instruments"].items()
         }
-        self._expose()
+        # instruments as real attributes, so editor completion sees them
+        for name, inst in self.instruments.items():
+            if name not in self.__dict__ and not hasattr(type(self), name):
+                setattr(self, name, inst)
 
-    def describe(self) -> dict:
-        """The server's live describe: instruments, parameters, cached values."""
-        return self._link.call("describe")
+    def request(self, method: str, /, **params: Any) -> Any:
+        """One JSON-RPC request to the server, carrying this client's credentials."""
+        return self._link.call(method, {**params, **self._auth})
+
+    def describe(self, *, methods: bool = False) -> dict:
+        """The server's live description: instruments, parameters, limits, the lease."""
+        return self.request("describe", methods=methods)
 
     def snapshot(self, *, read: bool = False) -> dict:
-        return self._link.call("snapshot", {"read": read})
+        return self.request("snapshot", read=read)
 
-    def subscribe(self, fn: Callable[[dict], None], events: tuple[str, ...] = ("parameter.update",)) -> Subscription:
+    def safe(self) -> None:
+        """Put every instrument in its safe state. Never refused, lease or not."""
+        self.request("safe")
+
+    def subscribe(self, fn: Callable[[dict], None],
+                  events: tuple[str, ...] = ("parameter.update",)) -> Subscription:
         """Stream server events to ``fn(payload_dict)`` on a background thread."""
         sub = Subscription(self._pub_address, fn, events)
         self._subscriptions.append(sub)
@@ -142,12 +181,6 @@ class RemoteStation:
         for sub in self._subscriptions:
             sub.stop()
         self._link.close()
-
-    def _expose(self) -> None:
-        """Instruments as real attributes: marimo's completion refuses to run ``__getattr__``."""
-        for name, inst in self.instruments.items():
-            if name not in self.__dict__ and not hasattr(type(self), name):
-                setattr(self, name, inst)
 
     def __enter__(self):
         return self
@@ -159,44 +192,16 @@ class RemoteStation:
         return f"<RemoteStation '{self.name}': {', '.join(self.instruments) or 'empty'}>"
 
 
-class StationGroup(RemoteStation):
-    """Several station servers presented as one station. Instrument names
-    must be unique across the servers."""
-
-    def __init__(self, addresses: list[str], *, timeout: float = 5.0, lease: str = ""):
-        self.stations: list[RemoteStation] = []
-        self.instruments: dict[str, RemoteInstrument] = {}
-        try:
-            for address in addresses:
-                station = RemoteStation(address, timeout=timeout, lease=lease)
-                self.stations.append(station)
-                for name, inst in station.instruments.items():
-                    if name in self.instruments:
-                        raise ValueError(f"Instrument '{name}' is served by more than one station server")
-                    self.instruments[name] = inst
-        except Exception:
-            self.close()
-            raise
-        self.name = "+".join(s.name for s in self.stations)
-        self._expose()
-
-    def describe(self) -> dict:
-        return {s.name: s.describe() for s in self.stations}
-
-    def snapshot(self, *, read: bool = False) -> dict:
-        return {k: v for s in self.stations for k, v in s.snapshot(read=read).items()}
-
-    def subscribe(self, fn: Callable[[dict], None], events: tuple[str, ...] = ("parameter.update",)):
-        return [s.subscribe(fn, events) for s in self.stations]
-
-    def close(self) -> None:
-        for station in self.stations:
-            station.close()
-
-    def __repr__(self) -> str:
-        return f"<StationGroup '{self.name}': {', '.join(self.instruments) or 'empty'}>"
+def _who() -> str:
+    run = os.environ.get("FLEX_RUN_ID")
+    if run:
+        return f"run {run}"
+    try:
+        return f"{getpass.getuser()}@{socket.gethostname()}"
+    except Exception:
+        return socket.gethostname()
 
 
-def connect(address: str, *, timeout: float = 5.0) -> RemoteStation:
-    """Connect to a Station server, e.g. ``flex.connect("tcp://bench-pc:29500")``."""
-    return RemoteStation(address, timeout=timeout)
+def connect(address: str, *, timeout: float = 5.0, token: str = "", client: str = "") -> RemoteStation:
+    """Connect to a station server, e.g. ``flex.connect("tcp://bench-pc:29500", token="...")``."""
+    return RemoteStation(address, timeout=timeout, token=token, client=client)

@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable
 from typing import Any
 
+from flex.instrument import rules
 from flex.instrument.parameter import Enum, Numbers, Parameter
 from flex.log import get_logger
 
 
 class Instrument:
-    """Base for every driver: name, log, parameters, snapshot, context manager.
+    """Base for every driver: name, log, parameters, limits, safe state, snapshot.
     Subclasses in ``flex.protocols`` add the connection."""
 
     def __init__(self, name: str, *, metadata: dict[str, Any] | None = None):
@@ -19,6 +21,7 @@ class Instrument:
         self.log = get_logger(f"inst.{name}")
         self.parameters: dict[str, Parameter] = {}
         self.events = None  # EventBus, attached by Station/Experiment
+        self._safe_steps: list[tuple[str, Any]] = []  # from flex.toml, see apply_safe
 
     # -- connection interface (protocol classes override what they support) --
 
@@ -85,6 +88,98 @@ class Instrument:
         self.parameters[name] = parameter
         return parameter
 
+    # -- methods ------------------------------------------------------------
+
+    def methods(self) -> dict[str, dict[str, Any]]:
+        """The driver's operations: signature, doc, whether each is a read, and
+        argument limits. This is what ``describe`` sends to clients and the set
+        of methods a station lets them call; the raw transport (``call``,
+        ``query``, ``write``) is left out."""
+        out: dict[str, dict[str, Any]] = {}
+        for name, _ in inspect.getmembers(type(self), inspect.isfunction):
+            if name.startswith("_") or name in _FRAMEWORK:
+                continue
+            fn = getattr(self, name)
+            try:
+                signature = f"{name}{inspect.signature(fn)}"
+            except (TypeError, ValueError):
+                signature = name
+            out[name] = {
+                "signature": signature,
+                "doc": inspect.getdoc(fn) or "",
+                "read": rules.is_read(self, name),
+                "limits": rules.method_limits(fn),
+            }
+        return out
+
+    # -- station rules (from flex.toml) -------------------------------------
+
+    def apply_limits(self, limits: dict[str, Any]) -> None:
+        """Add a station's limits on top of the driver's own.
+
+        Keys name a parameter (``gate``) or a method argument
+        (``set_ao_amplitude.value``); values are ``[min, max]``, a list of
+        allowed values, or a ``{min, max}`` / ``{one_of}`` table. An entry
+        that names nothing on this instrument is an error: a misspelt limit
+        must not load as no limit.
+        """
+        per_method: dict[str, dict[str, Any]] = {}
+        for key, spec in limits.items():
+            validator = rules.as_validator(spec)
+            target, _, argument = key.partition(".")
+            if not argument:
+                if target not in self.parameters:
+                    raise ValueError(f"limit '{key}': {self.name} has no parameter '{target}' "
+                                     "(for a method, write 'method.argument')")
+                self.parameters[target].limit(validator)
+            else:
+                self._own_method(target, f"limit '{key}'")
+                per_method.setdefault(target, {})[argument] = validator
+        for method, validators in per_method.items():
+            setattr(self, method, rules.checked(getattr(self, method), validators))
+
+    def apply_safe(self, steps: dict[str, Any]) -> None:
+        """Record the station's safe state: ``{parameter: value}`` or
+        ``{method: [arguments]}``, applied in order by :meth:`make_safe`."""
+        for key in steps:
+            if key not in self.parameters:
+                self._own_method(key, f"safe step '{key}'")
+            elif not self.parameters[key].settable:
+                raise ValueError(f"safe step '{key}': parameter is not settable")
+        self._safe_steps = list(steps.items())
+
+    def _own_method(self, name: str, what: str) -> None:
+        if name not in self.methods():
+            raise ValueError(f"{what}: {self.name} has no parameter or method '{name}'")
+
+    def safe(self) -> None:
+        """Leave the instrument in a state that is safe unattended (outputs
+        off, motion stopped). Drivers override this; the default does nothing."""
+
+    def make_safe(self) -> None:
+        """Apply the station's safe steps, then the driver's :meth:`safe`.
+
+        Every step is attempted even if an earlier one fails; the failures are
+        raised together afterwards.
+        """
+        failures: list[str] = []
+        steps: list[tuple[str, Callable[[], Any]]] = []
+        for key, value in self._safe_steps:
+            if key in self.parameters:
+                steps.append((key, lambda k=key, v=value: self.parameters[k].set(v)))
+            else:
+                args = value if isinstance(value, list) else [value]
+                steps.append((key, lambda k=key, a=args: getattr(self, k)(*a)))
+        steps.append(("safe()", self.safe))
+        for label, step in steps:
+            try:
+                step()
+            except Exception as e:
+                failures.append(f"{label}: {e}")
+        if failures:
+            raise RuntimeError(f"{self.name} could not be made safe ({'; '.join(failures)})")
+        self.log.info("made safe")
+
     # -- snapshot -----------------------------------------------------------
 
     def snapshot(self, *, read: bool = True) -> dict[str, Any]:
@@ -123,3 +218,11 @@ class Instrument:
         from flex.display import instrument_html
 
         return instrument_html(self)
+
+
+#: Public names that are not instrument operations and are never callable through a
+#: station: the base class's bookkeeping, and the raw transport of the protocol bases
+#: (a raw command would pass under every limit declared on the driver's methods).
+_FRAMEWORK = (
+    frozenset(name for name in vars(Instrument) if not name.startswith("_")) - {"idn"}
+) | {"call", "query", "write", "read"}

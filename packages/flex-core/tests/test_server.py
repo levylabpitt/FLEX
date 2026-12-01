@@ -7,14 +7,30 @@ import pytest
 
 from flex.client import connect
 from flex.config import FlexConfig
-from flex.instrument import Numbers, SimulatedInstrument
+from flex.instrument import Numbers, SimulatedInstrument, limits, read
 from flex.server import StationServer
 from flex.station import Station
 
 
+class Bench(SimulatedInstrument):
+    """A driver with operations of its own: a limited write, a marked read, a safe state."""
+
+    @limits(volts=(-10, 10))
+    def output(self, channel: int, volts: float) -> None:
+        """Drive ``channel`` to ``volts``."""
+        self.values[f"out{channel}"] = volts
+
+    @read
+    def measure(self) -> float:
+        return 0.125
+
+    def safe(self) -> None:
+        self.values["out1"] = 0.0
+
+
 @pytest.fixture
 def served():
-    sim = SimulatedInstrument("bench")
+    sim = Bench("bench")
     sim.add_sim_parameter("gate", unit="V", vals=Numbers(-5, 5))
     sim.add_sim_parameter("x", initial=0.25, unit="V")
     station = Station({"bench": sim}, name="teststation")
@@ -46,7 +62,9 @@ def test_remote_get_set(served):
 def test_remote_method_call_and_idn(served):
     station, server, remote = served
     assert remote.bench.idn()["model"] == "SimulatedInstrument"
-    assert remote.bench.query("hello") == "hello"  # echo via __getattr__ proxy
+    remote.bench.output(1, 2.5)
+    assert station.bench.values["out1"] == 2.5
+    assert remote.bench.measure() == 0.125
 
 
 def test_remote_validation_error(served):
@@ -140,17 +158,20 @@ def test_background_logging(tmp_path):
         store.close()
 
 
-def test_monitor_logs_remote_sets_too(tmp_path):
+def test_monitor_stores_only_its_timed_reads(tmp_path):
     cfg = FlexConfig.model_validate({"data": {"root": str(tmp_path)}})
     sim = SimulatedInstrument("bench")
     sim.add_sim_parameter("gate", unit="V")
     station = Station({"bench": sim}, name="logstation", config=cfg)
-    server = StationServer(station, monitor={"bench": (["gate"], 60)})
+    server = StationServer(station, monitor={"bench": (["gate"], 60)})  # one timed read, at start
     server.start()
     remote = connect(f"tcp://127.0.0.1:{server.port}", timeout=3.0)
     try:
-        remote.bench.gate(0.7)
-        time.sleep(0.5)  # let the writer thread land it
+        time.sleep(0.3)
+        remote.bench.gate(0.7)  # a client's set
+        for _ in range(5):
+            remote.bench.gate()  # and a client's reads
+        time.sleep(0.5)  # let the writer thread land whatever was queued
     finally:
         remote.close()
         server.stop()
@@ -158,8 +179,7 @@ def test_monitor_logs_remote_sets_too(tmp_path):
 
     store = cfg.build_db()
     try:
-        values = [r.value for r in store.list_monitor("bench.gate")]
-        assert 0.7 in values
+        assert [r.value for r in store.list_monitor("bench.gate")] == [0.0]
     finally:
         store.close()
 
@@ -392,7 +412,8 @@ def test_a_lease_blocks_writes_but_not_reads(served):
     with pytest.raises(ZMQInstrumentError, match="bench is in use by run-1"):
         remote.bench.gate(1.0)
     with pytest.raises(ZMQInstrumentError, match="in use by run-1"):
-        remote.bench.write("anything")
+        remote.bench.output(1, 1.0)
+    assert remote.bench.measure() == 0.125  # marked @read
     with pytest.raises(ZMQInstrumentError, match="in use by run-1"):  # a second holder cannot take it
         remote._link.call("leaseAcquire", {"holder": "run-2", "token": "t2", "ttl": 30})
 
@@ -418,8 +439,166 @@ def test_proxy_offers_the_drivers_methods_for_completion(served):
     _, _, remote = served
     bench = remote.bench
     assert vars(remote)["bench"] is bench  # real attributes: marimo's jedi won't run __getattr__
-    assert {"add_sim_parameter", "query"} <= set(vars(bench))
-    assert {"add_sim_parameter", "query"} <= set(dir(bench))
-    assert "query(" in bench.query.__doc__  # signature in the hover text
-    assert bench.query("ping") == "ping"  # and it still forwards
+    assert {"output", "measure"} <= set(vars(bench))
+    assert {"output", "measure"} <= set(dir(bench))
+    assert "output(channel" in bench.output.__doc__  # signature in the hover text
+    assert "Drive ``channel``" in bench.output.__doc__
     assert "methods" not in remote.describe()["instruments"]["bench"]  # status polls stay small
+
+
+# -- rules the server enforces ---------------------------------------------------
+
+
+def _collect(remote, events):
+    seen = []
+    remote.subscribe(seen.append, events=events)
+    time.sleep(0.3)  # let the SUB socket connect
+    return seen
+
+
+def _wait_until(condition, timeout=5):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_describe_carries_limits_and_which_operations_read(served):
+    _, _, remote = served
+    bench = remote.describe(methods=True)["instruments"]["bench"]
+    assert bench["parameters"]["gate"]["limits"] == {"min": -5, "max": 5}
+    assert bench["parameters"]["x"]["limits"] is None
+    assert bench["methods"]["output"]["limits"] == {"volts": {"min": -10, "max": 10}}
+    assert bench["methods"]["output"]["read"] is False
+    assert bench["methods"]["measure"]["read"] is True
+
+
+def test_a_method_limit_holds_for_remote_calls(served):
+    from flex.protocols import ZMQInstrumentError
+
+    station, _, remote = served
+    with pytest.raises(ZMQInstrumentError, match="outside"):
+        remote.bench.output(1, 11)
+    assert "out1" not in station.bench.values
+
+
+def test_only_the_drivers_operations_can_be_called(served):
+    from flex.protocols import ZMQInstrumentError
+
+    station, _, remote = served
+    for name in ("write", "query", "close", "add_parameter", "apply_limits", "_address", "values"):
+        with pytest.raises(ZMQInstrumentError, match="no operation"):
+            remote.bench.call(name, "x")
+    assert station.bench.sent == []  # nothing reached the transport
+
+
+def test_writes_through_call_are_published(served):
+    _, _, remote = served
+    seen = _collect(remote, ("instrument.call",))
+    remote.bench.output(2, 1.0)
+    remote.bench.measure()  # a read: not recorded
+    assert _wait_until(lambda: seen)
+    time.sleep(0.2)
+    assert [(e["instrument"], e["method"], e["args"], e["error"]) for e in seen] == [
+        ("bench", "output", [2, 1.0], None)]
+
+
+def test_safe_reaches_every_instrument_even_while_leased(served):
+    station, _, remote = served
+    remote.bench.output(1, 3.0)
+    remote._link.call("leaseAcquire", {"holder": "run-1", "token": "t1", "ttl": 30})
+    seen = _collect(remote, ("instrument.safe",))
+    remote.safe()  # not the holder, still allowed
+    assert _wait_until(lambda: station.bench.values["out1"] == 0.0)
+    assert _wait_until(lambda: seen) and seen[0]["instrument"] == "bench" and seen[0]["error"] is None
+
+
+def test_a_lease_that_is_not_renewed_expires_into_the_safe_state(served):
+    station, _, remote = served
+    remote.bench.output(1, 3.0)
+    remote._link.call("leaseAcquire", {"holder": "run-1", "token": "t1", "ttl": 0.3})
+    assert _wait_until(lambda: station.bench.values["out1"] == 0.0)
+    assert remote.describe()["lease"] is None
+
+
+def test_releasing_a_lease_makes_safe_only_when_asked(served):
+    station, _, remote = served
+    for safe, expected in ((False, 3.0), (True, 0.0)):
+        station.bench.values["out1"] = 3.0
+        remote._link.call("leaseAcquire", {"holder": "run-1", "token": "t1", "ttl": 30})
+        remote._link.call("leaseRelease", {"token": "t1", "safe": safe})
+        time.sleep(0.3)
+        assert station.bench.values["out1"] == expected
+
+
+def test_a_token_is_required_once_set():
+    from flex.protocols import ZMQInstrument, ZMQInstrumentError
+
+    sim = Bench("bench")
+    station = Station({"bench": sim}, name="teststation")
+    server = StationServer(station, token="s3cret")
+    server.start()
+    address = f"tcp://127.0.0.1:{server.port}"
+    try:
+        with ZMQInstrument("probe", address, timeout=3.0) as anonymous:  # ACK needs no token
+            for method in ("describe", "snapshot", "safe"):
+                with pytest.raises(ZMQInstrumentError, match="Unauthorized"):
+                    anonymous.call(method)
+            with pytest.raises(ZMQInstrumentError, match="Unauthorized"):
+                anonymous.call("call", {"instrument": "bench", "method": "output", "args": [1, 1.0]})
+        with pytest.raises(ZMQInstrumentError, match="Unauthorized"):
+            connect(address, timeout=3.0, token="wrong")
+        with connect(address, timeout=3.0, token="s3cret") as remote:
+            remote.bench.output(1, 1.0)
+        assert sim.values["out1"] == 1.0
+    finally:
+        server.stop()
+        station.close()
+
+
+def test_describe_lists_the_clients_it_has_heard_from(served):
+    _, server, remote = served
+    address = f"tcp://127.0.0.1:{server.port}"
+    with connect(address, timeout=3.0, client="notebook of jane"), \
+            connect(address, timeout=3.0, client="notebook of jane") as second:
+        second.bench.measure()
+        clients = {c["client"]: c for c in remote.describe()["clients"]}
+    jane = clients["notebook of jane"]
+    assert jane["address"] == "127.0.0.1" and jane["connections"] == 2  # one row per PC and label
+    assert jane["requests"] == 3 and jane["last"] >= jane["since"]  # two describes and a call; pings are not counted
+    mine = next(c for name, c in clients.items() if name != "notebook of jane")
+    assert "@" in mine["client"] or mine["client"]  # the default label: user@host
+
+
+def test_clients_that_went_quiet_are_forgotten(served, monkeypatch):
+    import flex.server as server_module
+
+    _, server, remote = served
+    address = f"tcp://127.0.0.1:{server.port}"
+    with connect(address, timeout=3.0, client="short visit"):
+        pass
+    assert "short visit" in {c["client"] for c in remote.describe()["clients"]}
+    monkeypatch.setattr(server_module, "CLIENT_WINDOW", 0.2)
+    time.sleep(0.4)
+    remote.describe()  # this request is itself recent
+    assert "short visit" not in {c["client"] for c in remote.describe()["clients"]}
+
+
+def test_a_refused_client_is_not_listed():
+    from flex.protocols import ZMQInstrument, ZMQInstrumentError
+
+    station = Station({"bench": Bench("bench")}, name="teststation")
+    server = StationServer(station, token="s3cret")
+    server.start()
+    address = f"tcp://127.0.0.1:{server.port}"
+    try:
+        with ZMQInstrument("probe", address, timeout=3.0) as stranger:
+            with pytest.raises(ZMQInstrumentError, match="Unauthorized"):
+                stranger.call("describe", {"client": "stranger"})
+        with connect(address, timeout=3.0, token="s3cret", client="member") as remote:
+            assert {c["client"] for c in remote.describe()["clients"]} == {"member"}
+    finally:
+        server.stop()
+        station.close()

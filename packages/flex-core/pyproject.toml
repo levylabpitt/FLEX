@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "flex-core"
-version = "2.0.0a1"
+version = "2.0.0b1"
 description = "FLEX core: instrument model, protocol bases, data & metadata services, station configuration, CLI"
 license = "MIT"
 requires-python = ">=3.11"
@@ -15,15 +15,20 @@ dependencies = [
     "rich>=13",
     "platformdirs>=4",
     "pyzmq>=25",
-    "fastapi>=0.110",
-    "uvicorn>=0.29",
-    "websockets>=12",  # uvicorn's WebSocket support (dashboard event stream)
     "h5py>=3.10",
 ]
 
 [project.optional-dependencies]
 visa = ["pyvisa>=1.14"]
-app = ["pystray>=0.19", "pillow>=10"]
+# the tray app and its dashboard
+app = [
+    "pystray>=0.19",
+    "pillow>=10",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "websockets>=12",  # uvicorn's WebSocket support (dashboard event stream)
+    "pywebview>=5.1",  # the dashboard in a window of its own
+]
 serial = ["pyserial>=3.5"]
 postgres = ["psycopg[binary]>=3.1"]
 tdms = ["npTDMS>=1.9"]

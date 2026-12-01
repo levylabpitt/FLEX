@@ -19,6 +19,30 @@ def _free_ports(n):
     return ports
 
 
+def _free_block() -> int:
+    """A station port whose events port (+1), runner port (+10) and its events port (+11)
+    are all free: the four a host binds."""
+    import socket
+
+    while True:
+        held = []
+        try:
+            first = socket.socket()
+            first.bind(("127.0.0.1", 0))
+            held.append(first)
+            port = first.getsockname()[1]
+            for offset in (1, 10, 11):
+                s = socket.socket()
+                held.append(s)
+                s.bind(("127.0.0.1", port + offset))
+            return port
+        except OSError:
+            continue
+        finally:
+            for s in held:
+                s.close()
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     """A dashboard over an isolated config + fresh SQLite in tmp_path."""
@@ -184,9 +208,15 @@ def test_app_status_when_the_station_is_down(client):
 def test_runs_endpoints(tmp_path, monkeypatch):
     import time
 
+    from flex.instrument import SimulatedInstrument
     from flex.runner import RunClient, RunServer
+    from flex.server import StationServer
+    from flex.station import Station
 
-    runner = RunServer([], root=tmp_path / "runs")
+    station = Station({"bench": SimulatedInstrument("bench")}, name="teststation")
+    stations = StationServer(station)
+    stations.start()
+    runner = RunServer(f"tcp://127.0.0.1:{stations.port}", root=tmp_path / "runs")
     runner.start()
     config = tmp_path / "flex.toml"
     config.write_text(f'[data]\nroot = "{tmp_path.as_posix()}"\n[runner]\nport = {runner.port}\n', encoding="utf-8")
@@ -206,6 +236,8 @@ def test_runs_endpoints(tmp_path, monkeypatch):
         assert client.get(f"/api/runs/{run_id}?since=1").json()["log"] == []  # only lines after `since`
     finally:
         runner.stop()
+        stations.stop()
+        station.close()
     time.sleep(0.2)
     assert client.get("/api/runs").status_code == 503
 
@@ -224,15 +256,28 @@ def test_station_tab_shows_failed_instruments_and_the_lease(served_station):
 
 @pytest.mark.parametrize("run", [None, {"id": "r1", "name": "sweep"}])
 def test_saving_the_config_restarts_an_idle_station(client, monkeypatch, tmp_path, run):
-    import flex.dashboard.app as app_module
-
     path = tmp_path / "flex.toml"
     old = path.read_text(encoding="utf-8")
     seen = []
-    monkeypatch.setattr(app_module.daemon, "status", lambda: {"station": True, "run": run})
-    monkeypatch.setattr(app_module.daemon, "stop", lambda: seen.append(("stop", path.read_text(encoding="utf-8"))))
-    monkeypatch.setattr(app_module.daemon, "start", lambda: seen.append(("start", path.read_text(encoding="utf-8"))))
-    app = TestClient(create_app(), base_url="http://127.0.0.1")
+
+    class FakeHost:
+        config_path = None
+
+        def read_config(self):
+            from flex.config import load_config
+
+            return load_config()
+
+        def status(self):
+            return {"station": True, "run": run}
+
+        def stop(self):
+            seen.append(("stop", path.read_text(encoding="utf-8")))
+
+        def start(self):
+            seen.append(("start", path.read_text(encoding="utf-8")))
+
+    app = TestClient(create_app(FakeHost()), base_url="http://127.0.0.1")
 
     new = old + '\n[lab]\nname = "x"\n'
     r = app.put("/api/config/raw", json={"text": new}).json()
@@ -240,3 +285,87 @@ def test_saving_the_config_restarts_an_idle_station(client, monkeypatch, tmp_pat
         assert not r["restarted"] and r["run"] == run and seen == []
     else:  # stopped under the old file, started under the new one
         assert r["restarted"] and seen == [("stop", old), ("start", new)]
+
+
+def test_make_safe_reaches_the_station(served_station):
+    import time
+
+    server, sim = served_station
+    sim.apply_safe({"gate": 0})
+    sim.parameters["gate"].set(2.0)
+    with TestClient(create_app(), base_url="http://127.0.0.1") as client:
+        address = client.get("/api/stations").json()["address"]
+        r = client.post("/api/stations/safe", json={"address": address})
+        assert r.status_code == 200 and r.json()["instruments"] == ["bench"]
+        deadline = time.monotonic() + 5
+        while sim.values["gate"] != 0 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert sim.values["gate"] == 0
+        assert client.post("/api/stations/safe", json={"address": "tcp://127.0.0.1:1"}).status_code == 502
+
+
+def test_start_and_stop_act_on_the_host_the_dashboard_lives_in(tmp_path, monkeypatch):
+    from flex.host import Host
+
+    server = _free_block()
+    runner = server + 10
+    config = tmp_path / "flex.toml"
+    config.write_text(
+        f'[data]\nroot = "{tmp_path.as_posix()}"\n[server]\nport = {server}\n'
+        f'[runner]\nport = {runner}\n[instruments.bench]\nsimulate = true\n', encoding="utf-8")
+    monkeypatch.setenv("FLEX_CONFIG", str(config))
+    host = Host()
+    client = TestClient(create_app(host), base_url="http://127.0.0.1")
+    try:
+        assert client.get("/api/app").json()["station"] is False
+        assert client.post("/api/app/start", json={}).status_code == 200
+        status = client.get("/api/app").json()
+        assert status["station"] and status["instruments"] == ["bench"]
+        assert client.post("/api/app/stop", json={}).status_code == 200
+        assert client.get("/api/app").json()["station"] is False
+    finally:
+        host.stop()
+
+
+def test_the_dashboard_follows_the_hosts_configuration_file(tmp_path, monkeypatch):
+    """`flex serve --config x.toml`: the dashboard shows and edits x.toml, not the default file."""
+    from flex.host import Host
+
+    server = _free_ports(1)[0]
+    other = tmp_path / "other.toml"
+    other.write_text(
+        "[data]\n" + f'root = "{tmp_path.as_posix()}"\n' + f"[server]\nport = {server}\n"
+        "[runner]\nenabled = false\n[instruments.bench]\nsimulate = true\n", encoding="utf-8")
+    monkeypatch.delenv("FLEX_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    host = Host(other)
+    host.start()
+    try:
+        with TestClient(create_app(host), base_url="http://127.0.0.1") as client:
+            info = client.get("/api/stations").json()
+            assert info["ok"] and info["port"] == server and list(info["instruments"]) == ["bench"]
+            assert client.get("/api/config/raw").json()["path"] == str(other)
+    finally:
+        host.stop()
+
+
+def test_a_second_start_can_ask_the_running_app_for_its_window(client):
+    from flex.host import Host
+
+    assert client.post("/api/app/show", json={}).json() == {"shown": False}  # `flex serve`: no window
+    host, shown = Host(), []
+    host.show_window = lambda: shown.append(True)
+    with_window = TestClient(create_app(host), base_url="http://127.0.0.1")
+    assert with_window.post("/api/app/show", json={}).json() == {"shown": True} and shown == [True]
+
+
+def test_the_icon_is_served(client):
+    response = client.get("/icon.png")
+    assert response.status_code == 200 and response.headers["content-type"] == "image/png"
+
+
+def test_the_opening_animation_plays_only_on_request(client):
+    page = client.get("/").text
+    assert 'has("splash")' in page  # only when the app asks, with /?splash=1
+    assert page.count('id=\\"splash\\"') == 1 and "<video" not in page  # drawn by the page, no media file
+    assert client.get("/splash.mp4").status_code == 404

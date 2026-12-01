@@ -199,60 +199,55 @@ def new_package(
 @app.command()
 def serve(
     config: str = typer.Option(None, help="Config file (default: the active flex.toml)"),
-    quiet: bool = typer.Option(False, "--quiet", help="No console output (background use); see serve.log"),
+    quiet: bool = typer.Option(False, "--quiet", help="No console output; see serve.log"),
+    dashboard: bool = typer.Option(True, "--dashboard/--no-dashboard", help="Also serve the dashboard"),
+    port: int = typer.Option(8756, help="Dashboard port"),
 ):
-    """Host this PC's instruments as a station server, and run experiment scripts for it."""
-    import logging
+    """Run this PC's station: its instruments as a server, the script runner, and the dashboard."""
     import sys
 
-    from flex import daemon
-    from flex.config import load_config
-    from flex.log import add_file_log, get_logger
-    from flex.runner import RunServer
-    from flex.server import StationServer
-    from flex.station import Station
+    from flex.host import Host, serve_dashboard
+    from flex.log import get_logger
 
-    cfg = load_config(config)
-    add_file_log(daemon.log_file(cfg), logging.INFO, max_bytes=2_000_000)  # the app runs serve without a console
     sys.excepthook = lambda *exc: get_logger("serve").critical("flex serve crashed", exc_info=exc)
     say = (lambda *args: None) if quiet else console.print
-    station = Station.load(cfg)
-    server = StationServer(station, port=cfg.server.port)
-    runner = None
-    if cfg.runner.enabled:
-        runner = RunServer(
-            cfg.runner.servers or [f"tcp://localhost:{server.port}"], root=Path(cfg.data.root) / "runs",
-            port=cfg.runner.port, call_timeout=cfg.runner.call_timeout, token=cfg.runner.token,
-        )
-    table = Table("Instrument", "Class", "Address", "Logged")
-    for name, inst in station.instruments.items():
-        params, interval = server.monitor.get(name, ([], 0))
-        logged = f"{', '.join(params)} [dim]@{interval:g}s[/]" if params else "-"
-        table.add_row(name, type(inst).__name__, inst.address or "-", logged)
-    for name, error in station.failed.items():
-        table.add_row(name, f"[red]failed: {error}[/]", "-", "-")
-    say(table)
-    say(f"[green]Serving station '{station.name}'[/] on port {server.port} "
-                  f"(events on {server.pub_port}). Ctrl-C to stop.")
-    if runner:
-        scope = "the whole LAN, token required" if runner.token else "this PC only"
-        say(f"[green]Running scripts[/] on port {runner.port} ({scope}); "
-                      "stopping aborts a running script.")
-    stop = daemon.stop_file(cfg)
-    stop.unlink(missing_ok=True)
-    server.start()
-    if runner:
-        runner.start()
+    host = Host(config)
+    web = None
     try:
-        while not stop.exists():
+        if not host.start():
+            say(f"[red]The station did not start:[/] {host.error}")
+            if not dashboard:
+                raise typer.Exit(1)
+        else:
+            station, server = host.station, host.server
+            table = Table("Instrument", "Class", "Address", "Logged")
+            for name, inst in station.instruments.items():
+                params, interval = server.monitor.get(name, ([], 0))
+                logged = f"{', '.join(params)} [dim]@{interval:g}s[/]" if params else "-"
+                table.add_row(name, type(inst).__name__, inst.address or "-", logged)
+            for name, error in station.failed.items():
+                table.add_row(name, f"[red]failed: {error}[/]", "-", "-")
+            say(table)
+            scope = "the network, token required" if server.token else "this PC only"
+            say(f"[green]Serving station '{station.name}'[/] on port {server.port} "
+                f"(events on {server.pub_port}) to {scope}.")
+            if host.runner:
+                say(f"[green]Running scripts[/] on port {host.runner.port}; stopping aborts a running script.")
+        if dashboard:
+            try:
+                web = serve_dashboard(host, port)
+                say(f"[green]Dashboard[/] on http://127.0.0.1:{port}")
+            except ImportError as e:
+                say(f"[yellow]No dashboard:[/] {e}")
+        say("Ctrl-C to stop.")
+        while True:
             time.sleep(0.5)
     except KeyboardInterrupt:
         pass
     finally:
-        if runner:
-            runner.stop()  # first: an aborted script's cleanup still needs the station
-        server.stop()
-        station.close()
+        if web is not None:
+            web.should_exit = True
+        host.stop()
 
 
 @app.command()
@@ -270,7 +265,7 @@ def monitor(
         from flex.client import connect
 
         target = address or f"tcp://localhost:{cfg.server.port}"
-        station = connect(target, timeout=3.0)
+        station = connect(target, timeout=3.0, token=cfg.server.token, client="flex monitor")
 
         def show(event: dict) -> None:
             if parameter and event.get("parameter") != parameter:
@@ -310,7 +305,21 @@ def _runner_client(address: str):
     from flex.runner import RunClient
 
     cfg = load_config()
-    return RunClient(address or f"tcp://localhost:{cfg.runner.port}", timeout=3.0, token=cfg.runner.token)
+    return RunClient(address or f"tcp://localhost:{cfg.runner.port}", timeout=3.0, token=cfg.server.token)
+
+
+@app.command()
+def safe(address: str = typer.Option("", help="Station address (default: the local station)")):
+    """Put every instrument of the station in its safe state. Works during a run."""
+    from flex.client import connect
+    from flex.config import load_config
+
+    cfg = load_config()
+    with connect(address or f"tcp://localhost:{cfg.server.port}", timeout=3.0,
+                 token=cfg.server.token, client="flex safe") as station:
+        station.safe()
+        console.print(f"Safe state requested for: {', '.join(station.instruments) or 'no instruments'}. "
+                      "An instrument busy with a long command is made safe when it returns.")
 
 
 @app.command()
@@ -386,11 +395,34 @@ def _short(value, width: int = 60) -> str:
 
 
 @app.command("app")
-def tray(port: int = typer.Option(8756, help="Dashboard port")):
-    """The FLEX tray app: runs the station and serves the dashboard."""
+def tray(
+    port: int = typer.Option(8756, help="Dashboard port"),
+    hidden: bool = typer.Option(False, "--hidden", help="Start with the tray icon only, no window"),
+    config: str = typer.Option(None, help="Config file (default: the active flex.toml)"),
+):
+    """`flex serve` as a desktop app: a tray icon and the dashboard in its own window."""
     from flex.tray import run
 
-    run(port)
+    run(port, hidden=hidden, config=config)
+
+
+@app.command()
+def shortcuts(
+    remove: bool = typer.Option(False, "--remove", help="Delete the shortcuts instead"),
+    desktop: bool = typer.Option(True, "--desktop/--no-desktop", help="Also put one on the Desktop"),
+):
+    """Create Start Menu and Desktop shortcuts that start the FLEX app (Windows)."""
+    from flex import shortcuts as links
+
+    try:
+        done = links.remove() if remove else links.create(desktop=desktop)
+    except Exception as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1) from None
+    for link in done:
+        console.print(f"{'Removed' if remove else 'Created'} {link}")
+    if not done:
+        console.print("Nothing to remove.")
 
 
 @app.command()

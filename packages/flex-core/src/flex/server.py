@@ -1,42 +1,66 @@
-"""Host a Station over ZMQ: JSON-RPC commands plus a PUB event stream.
+"""Host a Station over ZMQ: JSON-RPC requests plus a PUB event stream.
 
-Speaks the LevyLab Instrument-Framework dialect (ACK / IDN / HELP), so any IF
+The server is the one process that holds this PC's instruments. It speaks the
+LevyLab Instrument-Framework dialect (``ACK`` / ``IDN`` / ``HELP``), so any IF
 client, :class:`flex.protocols.ZMQInstrument` included, can talk to it.
-Station methods: ``describe`` (``methods: true`` adds each driver's public methods, for
-client-side autocomplete), ``snapshot``, ``leaseAcquire``/``leaseRelease``.
-Instrument methods: ``get``/``set`` (parameters) and ``call`` (public driver
-methods). One worker thread per instrument: different instruments run
-concurrently, commands to one instrument queue.
 
-Parameter updates are published as ``[event, json]`` with a sequence number.
-A leased station (see flex.runner) refuses writes without the holder's token.
-``[instruments.*] log`` parameters are read every ``log_interval`` through the
-same worker queue and written to the ``flex_monitor`` table.
+Station methods
+    ``describe``, ``snapshot``, ``safe``, ``leaseAcquire``, ``leaseRelease``
+Instrument methods
+    ``get`` / ``set`` (parameters) and ``call`` (the driver's operations)
+
+Four rules hold for every request, whoever sends it:
+
+1. **Access.** Without ``[server] token`` the server listens on this PC only.
+   With one it listens on the network and every request except ``ACK`` must
+   carry the token.
+2. **One command at a time per instrument.** Each instrument has a worker
+   thread; different instruments run concurrently, commands to one queue.
+3. **Limits.** Values pass the driver's and the station's limits before they
+   reach the hardware (see :mod:`flex.instrument.rules`); a client can only
+   call the operations the driver declares, never its raw transport.
+4. **Lease.** While a run holds the station (see :mod:`flex.runner`), writes
+   from anyone else are refused; reads stay open. A lease that ends badly
+   (the run failed, was aborted, or stopped renewing) puts every instrument
+   in its safe state. ``safe`` itself is never refused: it is the stop button.
+
+Events are published as ``[event, json]`` with a sequence number:
+``parameter.update``, ``instrument.call`` (every write made through ``call``)
+and ``instrument.safe``.
+
+The server also keeps a list of the clients it has heard from recently: the
+PC each request came from, the label the client gave itself, and when it was
+last heard. ``describe`` returns it. ZMQ does not tell a server when a client
+goes away, so this is "recently active", not "connected".
 """
 
 from __future__ import annotations
 
-import contextlib
-import inspect
+import hmac
 import itertools
 import json
 import queue
 import threading
 import time
-from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 import zmq
 
 from flex import __version__ as flex_version
-from flex.instrument import Instrument
+from flex.instrument import rules
 from flex.log import get_logger
-from flex.metadata import MonitorRecord
+from flex.monitor import MonitorLog
 from flex.station import Station
 
-_METHODS = ("ACK", "IDN", "HELP", "describe", "snapshot", "get", "set", "call", "leaseAcquire", "leaseRelease")
-_READS = ("get", "read", "idn")  # driver methods with these prefixes may run while the station is leased
+_METHODS = ("ACK", "IDN", "HELP", "describe", "snapshot", "safe", "get", "set", "call",
+            "leaseAcquire", "leaseRelease")
+
+#: seconds a client stays listed after its last request
+CLIENT_WINDOW = 600.0
+
+_POLL = object()  # worker queue marker: a scheduled monitor read
+_SAFE = object()  # worker queue marker: put the instrument in its safe state
+_UNKNOWN = object()
 
 
 def _jsonable(obj: Any) -> Any:
@@ -45,15 +69,14 @@ def _jsonable(obj: Any) -> Any:
     return str(obj)
 
 
-_POLL = object()  # worker queue marker for a scheduled monitor read
-
-
 class StationServer:
-    def __init__(self, station: Station, *, port: int | None = None,
+    def __init__(self, station: Station, *, port: int | None = None, token: str | None = None,
                  monitor: dict[str, tuple[list[str], float]] | None = None):
-        """``port`` None binds random ports (tests). ``monitor``: instrument -> (parameters,
+        """``port`` None binds random ports (tests). ``token`` defaults to the
+        config's ``[server] token``. ``monitor``: instrument -> (parameters,
         interval s); defaults to the config's ``log``/``log_interval``."""
         self.station = station
+        self.token = station.config.server.token if token is None else token
         self.log = get_logger(f"server.{station.name}")
         if monitor is None:
             monitor = {
@@ -62,21 +85,27 @@ class StationServer:
                 if spec.log and name in station.instruments
             }
         self.monitor = monitor
-        self._logged = {f"{inst}.{p}" for inst, (params, _) in monitor.items() for p in params}
-        self._records: queue.Queue = queue.Queue()
-        self._monitor_threads: list[threading.Thread] = []
+        self._monitor_log = MonitorLog(
+            station.config, station.name,
+            {f"{inst}.{p}" for inst, (params, _) in monitor.items() for p in params},
+        )
+        self._schedulers: list[threading.Thread] = []
+        #: the operations a client may call, per instrument
+        self._callable = {name: set(inst.methods()) for name, inst in station.instruments.items()}
+
+        bind = "tcp://*" if self.token else "tcp://127.0.0.1"  # no token: this PC only
         self._context = zmq.Context.instance()
         self._router = self._context.socket(zmq.ROUTER)
         self._pub = self._context.socket(zmq.PUB)
         for s in (self._router, self._pub):
             s.setsockopt(zmq.LINGER, 0)
         if port is None:
-            self.port = self._router.bind_to_random_port("tcp://*")
-            self.pub_port = self._pub.bind_to_random_port("tcp://*")
+            self.port = self._router.bind_to_random_port(bind)
+            self.pub_port = self._pub.bind_to_random_port(bind)
         else:
             self.port, self.pub_port = port, port + 1
-            self._router.bind(f"tcp://*:{self.port}")
-            self._pub.bind(f"tcp://*:{self.pub_port}")
+            self._router.bind(f"{bind}:{self.port}")
+            self._pub.bind(f"{bind}:{self.pub_port}")
 
         self._replies: queue.Queue = queue.Queue()
         self._events: queue.Queue = queue.Queue()
@@ -91,17 +120,31 @@ class StationServer:
         self._waker.bind(self._wake_addr)
         self._local = threading.local()
         self._lease: dict | None = None  # {"holder", "token", "expires"}: a run owns the station
-        station.events.subscribe("parameter.update", self._forward_event, name="server")
+        self._clients: dict[bytes, dict[str, Any]] = {}  # socket identity -> who and when
+        station.events.subscribe("parameter.update", self._on_parameter, name="server")
 
     # -- lifecycle ---------------------------------------------------------
 
     def start(self) -> None:
         """Serve on a background thread."""
         self._running = True
-        self._start_workers()
+        for name in self.station.instruments:
+            q: queue.Queue = queue.Queue()
+            worker = threading.Thread(target=self._work, args=(name, q), daemon=True)
+            worker.start()
+            self._workers[name] = (worker, q)
+        self._schedulers = [
+            threading.Thread(target=self._schedule, args=(name, params, interval), daemon=True)
+            for name, (params, interval) in self.monitor.items()
+        ]
+        for t in self._schedulers:
+            t.start()
+        self._monitor_log.start()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
-        self.log.info("Serving '%s' on port %d (events on %d)", self.station.name, self.port, self.pub_port)
+        scope = "the network, token required" if self.token else "this PC only"
+        self.log.info("Serving '%s' on port %d (events on %d) to %s",
+                      self.station.name, self.port, self.pub_port, scope)
 
     def stop(self) -> None:
         self._running = False
@@ -111,26 +154,12 @@ class StationServer:
             q.put(None)
         for worker, _q in self._workers.values():
             worker.join(timeout=2)
-        for t in self._monitor_threads:
+        for t in self._schedulers:
             t.join(timeout=2)
+        self._monitor_log.stop()
         self._router.close(linger=0)
         self._pub.close(linger=0)
         self._waker.close(linger=0)
-
-    def _start_workers(self) -> None:
-        for name in self.station.instruments:
-            q: queue.Queue = queue.Queue()
-            worker = threading.Thread(target=self._work, args=(name, q), daemon=True)
-            worker.start()
-            self._workers[name] = (worker, q)
-        if self.monitor:
-            self._monitor_threads = [
-                threading.Thread(target=self._schedule, args=(name, params, interval), daemon=True)
-                for name, (params, interval) in self.monitor.items()
-            ]
-            self._monitor_threads.append(threading.Thread(target=self._write_records, daemon=True))
-            for t in self._monitor_threads:
-                t.start()
 
     # -- main loop ---------------------------------------------------------
 
@@ -147,8 +176,9 @@ class StationServer:
                     except zmq.Again:
                         break
             if ready.get(self._router):
-                identity, _, payload = self._router.recv_multipart()
-                self._dispatch(identity, payload)
+                frames = self._router.recv_multipart(copy=False)
+                self._dispatch(frames[0].bytes, frames[-1].bytes, self._peer(frames[-1]))
+            self._lease_now()  # an abandoned lease must expire even if nobody asks
             self._flush()
         self._flush()
 
@@ -177,26 +207,54 @@ class StationServer:
                 break
             self._pub.send_multipart([event.encode(), payload])
 
-    def _dispatch(self, identity: bytes, payload: bytes) -> None:
+    @staticmethod
+    def _peer(frame: zmq.Frame) -> str:
+        """The address the request came from, where the transport knows it."""
+        try:
+            return frame.get("Peer-Address") or ""
+        except Exception:
+            return ""
+
+    def _note_client(self, identity: bytes, peer: str, label: Any) -> None:
+        now = time.time()
+        client = self._clients.get(identity)
+        if client is None:
+            if len(self._clients) > 500:  # never grows without bound
+                self._forget_clients(now)
+            client = self._clients[identity] = {"address": peer, "client": "", "since": now,
+                                                "requests": 0}
+        client["last"] = now
+        client["requests"] += 1
+        if label:
+            client["client"] = str(label)[:80]
+
+    def _forget_clients(self, now: float) -> None:
+        for identity in [i for i, c in self._clients.items() if now - c["last"] > CLIENT_WINDOW]:
+            del self._clients[identity]
+
+    def _dispatch(self, identity: bytes, payload: bytes, peer: str = "") -> None:
         try:
             request = json.loads(payload)
+            req_id, method = request.get("id"), request.get("method")
+            params = request.get("params") or {}
+            if not isinstance(params, dict):
+                raise TypeError
         except Exception:
             self._replies.put((identity, self._error(None, -32700, "Parse error")))
             return
-        req_id = request.get("id")
-        method = request.get("method")
-        params = request.get("params") or {}
+        if self.token and method != "ACK" and not hmac.compare_digest(
+                str(params.get("auth", "")), self.token):
+            self._replies.put(
+                (identity, self._error(req_id, -32001, "Unauthorized: wrong or missing station token")))
+            return
+        if method != "ACK":  # a ping needs no token and says nothing about who is using the station
+            self._note_client(identity, peer, params.get("client"))
         if method in ("get", "set", "call"):
-            name = params.get("instrument")
-            if name not in self._workers:
-                have = ", ".join(self._workers) or "none"
-                self._replies.put((identity, self._error(req_id, -32602, f"No instrument '{name}' (loaded: {have})")))
-                return
-            holder = self._held_against(method, params)
-            if holder:
-                self._replies.put((identity, self._error(req_id, -32002, f"{name} is in use by {holder}")))
-                return
-            self._workers[name][1].put((identity, request))
+            refusal = self._refuse(method, params)
+            if refusal:
+                self._replies.put((identity, self._error(req_id, *refusal)))
+            else:
+                self._workers[params["instrument"]][1].put((identity, request))
             return
         try:
             result = self._station_method(method, params)
@@ -208,21 +266,42 @@ class StationServer:
         else:
             self._replies.put((identity, self._reply(req_id, result)))
 
-    # -- methods -----------------------------------------------------------
+    def _refuse(self, method: str, params: dict) -> tuple[int, str] | None:
+        """(code, message) if an instrument request may not run, else None."""
+        name = params.get("instrument")
+        if name not in self._workers:
+            have = ", ".join(self._workers) or "none"
+            return -32602, f"No instrument '{name}' (loaded: {have})"
+        inst = self.station.instruments[name]
+        if method == "call":
+            operation = str(params.get("method", ""))
+            if operation not in self._callable[name]:
+                return -32601, f"{name} has no operation '{operation}'"
+            reading = rules.is_read(inst, operation)
+        else:
+            reading = method == "get"
+        lease = self._lease_now()
+        if lease and not reading and params.get("lease") != lease["token"]:
+            return -32002, f"{name} is in use by {lease['holder']}"
+        return None
+
+    # -- station methods ---------------------------------------------------
 
     def _lease_now(self) -> dict | None:
+        """The current lease. One that was not renewed in time is dropped here,
+        and the station made safe: its holder is gone without cleaning up."""
         if self._lease and time.monotonic() > self._lease["expires"]:
+            self.log.warning("Lease of %s expired without release; making the station safe",
+                             self._lease["holder"])
             self._lease = None
+            self._make_safe()
         return self._lease
 
-    def _held_against(self, method: str, params: dict) -> str | None:
-        """The holder to wait for, if this request may not run while the station is leased."""
-        lease = self._lease_now()
-        if lease is None or method == "get" or params.get("lease") == lease["token"]:
-            return None
-        if method == "call" and str(params.get("method", "")).startswith(_READS):
-            return None
-        return lease["holder"]
+    def _make_safe(self, only: str | None = None) -> list[str]:
+        names = [only] if only else list(self._workers)
+        for name in names:
+            self._workers[name][1].put((_SAFE, None))
+        return names
 
     def _station_method(self, method: str, params: dict) -> Any:
         if method == "ACK":
@@ -236,31 +315,25 @@ class StationServer:
             return self.station.snapshot(read=bool(params.get("read")))
         if method == "describe":
             return self._describe(bool(params.get("methods")))
+        if method == "safe":
+            only = params.get("instrument")
+            if only and only not in self._workers:
+                raise KeyError(f"No instrument '{only}'")
+            return self._make_safe(only)
         if method == "leaseAcquire":  # also renews, for the same token
             if self._lease_now() and self._lease["token"] != params["token"]:
-                raise RuntimeError(f"Station '{self.station.name}' is in use by {self._lease['holder']}")
+                raise RuntimeError(
+                    f"Station '{self.station.name}' is in use by {self._lease['holder']}")
             self._lease = {"holder": params["holder"], "token": params["token"],
                            "expires": time.monotonic() + float(params.get("ttl", 30))}
             return True
         if method == "leaseRelease":
             if self._lease and self._lease["token"] == params.get("token"):
                 self._lease = None
+                if params.get("safe"):
+                    self._make_safe()
             return True
         return _UNKNOWN
-
-    @staticmethod
-    def _methods(inst: Instrument) -> dict[str, str]:
-        """{public driver method: "name(signature)\n\ndoc"}; the Instrument base's own are left out."""
-        out = {}
-        for name, fn in inspect.getmembers(type(inst), inspect.isfunction):
-            if name.startswith("_") or name in vars(Instrument):
-                continue
-            try:
-                head = f"{name}{inspect.signature(getattr(inst, name))}"
-            except (TypeError, ValueError):
-                head = name
-            out[name] = f"{head}\n\n{inspect.getdoc(fn) or ''}".rstrip()
-        return out
 
     def _describe(self, methods: bool = False) -> dict:
         instruments = {}
@@ -268,15 +341,23 @@ class StationServer:
             instruments[name] = {
                 "class": f"{type(inst).__module__}.{type(inst).__qualname__}",
                 "address": inst.address,
-                "parameters": {
-                    p.name: {"unit": p.unit, "gettable": p.gettable, "settable": p.settable, "cache": p.cache}
-                    for p in inst.parameters.values()
-                },
-                **({"methods": self._methods(inst)} if methods else {}),
+                "parameters": {p.name: p.describe() for p in inst.parameters.values()},
+                **({"methods": inst.methods()} if methods else {}),
             }
+        self._forget_clients(time.time())
+        merged: dict[tuple[str, str], dict[str, Any]] = {}  # one row per PC and label
+        for c in self._clients.values():
+            row = merged.setdefault((c["address"], c["client"]), {**c, "requests": 0, "connections": 0})
+            row["requests"] += c["requests"]
+            row["connections"] += 1
+            row["since"], row["last"] = min(row["since"], c["since"]), max(row["last"], c["last"])
+        clients = sorted(merged.values(), key=lambda c: c["last"], reverse=True)
         return {"station": self.station.name, "pub_port": self.pub_port, "instruments": instruments,
                 "failed": self.station.failed,
-                "lease": self._lease["holder"] if self._lease_now() else None}
+                "lease": self._lease["holder"] if self._lease_now() else None,
+                "clients": [dict(c) for c in clients]}
+
+    # -- instrument workers --------------------------------------------------
 
     def _work(self, name: str, q: queue.Queue) -> None:
         inst = self.station.instruments[name]
@@ -286,9 +367,22 @@ class StationServer:
                 return
             if item[0] is _POLL:
                 try:
-                    inst.parameters[item[1]].get()  # emits parameter.update
+                    parameter = inst.parameters[item[1]]
+                    value = parameter.get()  # also emits parameter.update, for live views
+                    # only these timed reads are stored: one row per interval, whatever
+                    # scripts and clients read or set in between
+                    self._monitor_log.record(parameter.full_name, value, time.time(), parameter.unit)
                 except Exception as e:
                     self.log.warning("Monitor read %s.%s failed: %s", name, item[1], e)
+                continue
+            if item[0] is _SAFE:
+                error = None
+                try:
+                    inst.make_safe()
+                except Exception as e:
+                    error = str(e)
+                    self.log.error("%s", e)
+                self._publish("instrument.safe", instrument=name, error=error, ts=time.time())
                 continue
             identity, request = item
             req_id = request.get("id")
@@ -301,13 +395,7 @@ class StationServer:
                     inst.parameters[params["parameter"]].set(params["value"])
                     result = None
                 else:
-                    attr = params["method"]
-                    if attr.startswith("_"):
-                        raise ValueError(f"Method '{attr}' is not callable remotely")
-                    fn = getattr(inst, attr)
-                    if not callable(fn):
-                        raise TypeError(f"'{attr}' is not a method of {name}")
-                    result = fn(*params.get("args", []), **params.get("kwargs", {}))
+                    result = self._call(name, inst, params)
                 self._replies.put((identity, self._reply(req_id, result)))
             except KeyError as e:
                 self._replies.put((identity, self._error(req_id, -32602, f"{name}: no parameter {e}")))
@@ -315,7 +403,20 @@ class StationServer:
                 self._replies.put((identity, self._error(req_id, -32000, f"{name}: {e}")))
             self._wake()
 
-    # -- monitoring --------------------------------------------------------
+    def _call(self, name: str, inst: Any, params: dict) -> Any:
+        operation = params["method"]
+        args, kwargs = params.get("args", []), params.get("kwargs", {})
+        if rules.is_read(inst, operation):
+            return getattr(inst, operation)(*args, **kwargs)
+        error = None
+        try:
+            return getattr(inst, operation)(*args, **kwargs)
+        except Exception as e:
+            error = str(e)
+            raise
+        finally:  # the record of what was done to the hardware, and by which call
+            self._publish("instrument.call", instrument=name, method=operation, args=args,
+                          kwargs=kwargs, error=error, ts=time.time())
 
     def _schedule(self, name: str, params: list[str], interval: float) -> None:
         q = self._workers[name][1]
@@ -327,107 +428,12 @@ class StationServer:
                 next_due = time.monotonic() + interval
             time.sleep(min(0.05, interval / 4))
 
-    def _open_outbox(self):
-        """A local SQLite buffer for monitor records when the primary DB is
-        remote (Postgres) -- pointless for an already-local sqlite backend."""
-        if self.station.config.db.backend == "sqlite":
-            return None
-        from flex.db.sqlite import SQLiteStore
-
-        path = Path(self.station.config.data.root) / "monitor_outbox.db"
-        try:
-            return SQLiteStore(path=path)
-        except Exception as e:
-            self.log.warning("Local monitor outbox unavailable (%s)", e)
-            return None
-
-    def _drain_outbox(self, outbox, store) -> None:
-        """Replay buffered records into the now-reachable primary DB."""
-        while True:
-            batch = outbox.pop_monitor(limit=500)
-            if not batch:
-                return
-            self.log.info("Replaying %d buffered monitor point(s)", len(batch))
-            for i, record in enumerate(batch):
-                try:
-                    store.record_monitor(record)
-                except Exception as e:
-                    # put the un-replayed remainder back and try again later
-                    for r in batch[i:]:
-                        outbox.record_monitor(r)
-                    self.log.warning("Outbox replay interrupted (%s); resuming later", e)
-                    return
-
-    def _write_records(self) -> None:
-        """Single writer thread; owns the DB connection. A failed write reconnects and retries the
-        record. While the DB is down, records go to the local outbox (remote DBs only) and are
-        replayed once it is back."""
-        outbox = self._open_outbox()
-        store, pending, retried, down = None, None, False, False
-        while self._running or pending is not None or not self._records.empty():
-            if store is None:
-                try:
-                    store = self.station.config.build_db()
-                except Exception as e:
-                    if not down:
-                        self.log.warning("Monitor DB unavailable (%s); buffering locally", e)
-                        down = True
-                    if pending is not None and outbox is not None:
-                        outbox.record_monitor(pending)
-                    pending = None
-                    self._park_queue(outbox)
-                    if not self._running:
-                        break
-                    time.sleep(5)
-                    continue
-                if down:
-                    self.log.info("Monitor DB reconnected")
-                    down = False
-                if outbox is not None:
-                    self._drain_outbox(outbox, store)
-            if pending is None:
-                try:
-                    pending = self._records.get(timeout=0.2)
-                except queue.Empty:
-                    continue
-            try:
-                store.record_monitor(pending)
-                pending, retried = None, False
-            except Exception as e:
-                if retried:  # failed on a fresh connection too: the record itself is the problem
-                    self.log.error("Monitor write for %s dropped: %s", pending.parameter, e)
-                    pending, retried = None, False
-                    continue
-                self.log.warning("Monitor write failed (%s); reconnecting", e)
-                retried = True
-                with contextlib.suppress(Exception):
-                    store.close()
-                store = None
-        if store is not None:
-            store.close()
-        if outbox is not None:
-            outbox.close()
-
-    def _park_queue(self, outbox) -> None:
-        """While the primary DB is down, move anything already queued into
-        the durable outbox instead of leaving it only in memory."""
-        if outbox is None:
-            return
-        while True:
-            try:
-                outbox.record_monitor(self._records.get_nowait())
-            except queue.Empty:
-                return
-
     # -- events ------------------------------------------------------------
 
-    def _forward_event(self, *, event: str, **payload) -> None:
-        if payload["parameter"] in self._logged:
-            self._records.put(MonitorRecord(
-                parameter=payload["parameter"], value=payload["value"],
-                time=datetime.fromtimestamp(payload["ts"]), station=self.station.name,
-                unit=payload.get("unit", ""),
-            ))
+    def _on_parameter(self, *, event: str, **payload) -> None:
+        self._publish(event, **payload)
+
+    def _publish(self, event: str, **payload) -> None:
         payload.update(seq=next(self._seq), event=event, station=self.station.name)
         self._events.put((event, json.dumps(payload, default=_jsonable).encode()))
         if self._running and threading.current_thread() is not self._thread:
@@ -442,6 +448,3 @@ class StationServer:
     @staticmethod
     def _error(req_id: Any, code: int, message: str) -> bytes:
         return json.dumps({"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}).encode()
-
-
-_UNKNOWN = object()

@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-from flex.client import StationGroup
 from flex.instrument import Numbers, SimulatedInstrument
 from flex.protocols.zmq import ZMQInstrumentError
 from flex.runner import RunClient, RunServer
@@ -17,10 +16,12 @@ from flex.station import Station
 def stack(tmp_path):
     sim = SimulatedInstrument("bench")
     sim.add_sim_parameter("gate", unit="V", vals=Numbers(-5, 5))
+    sim.add_sim_parameter("heater", unit="W")
+    sim.apply_safe({"heater": 0})
     station = Station({"bench": sim}, name="teststation")
     stations = StationServer(station)
     stations.start()
-    runner = RunServer([f"tcp://127.0.0.1:{stations.port}"], root=tmp_path / "runs", abort_grace=5)
+    runner = RunServer(f"tcp://127.0.0.1:{stations.port}", root=tmp_path / "runs", abort_grace=5)
     runner.start()
     client = RunClient(f"tcp://127.0.0.1:{runner.port}", timeout=3.0)
     yield station, runner, client, tmp_path
@@ -150,42 +151,19 @@ def test_events_stream_status_and_log(stack):
 
 
 def test_run_records_survive_and_stale_runs_are_marked_interrupted(tmp_path):
-    first = RunServer([], root=tmp_path / "runs")
+    first = RunServer("tcp://127.0.0.1:1", root=tmp_path / "runs")
     first._db.execute("INSERT INTO runs (id, status, params, started) VALUES ('old', 'running', '{}', 0)")
     first._db.commit()
     first.stop()
-    second = RunServer([], root=tmp_path / "runs")
+    second = RunServer("tcp://127.0.0.1:1", root=tmp_path / "runs")
     try:
         assert second._record("old")["status"] == "interrupted"
     finally:
         second.stop()
 
 
-def test_station_group_merges_servers_and_rejects_duplicates():
-    a, b = SimulatedInstrument("lockin"), SimulatedInstrument("gate")
-    sa, sb = Station({"lockin": a}, name="pc-a"), Station({"gate": b}, name="pc-b")
-    ta, tb = StationServer(sa), StationServer(sb)
-    ta.start()
-    tb.start()
-    try:
-        group = StationGroup([f"tcp://127.0.0.1:{ta.port}", f"tcp://127.0.0.1:{tb.port}"], timeout=3.0)
-        assert set(group.instruments) == {"lockin", "gate"}
-        assert group.lockin.idn()["model"] == "SimulatedInstrument"
-        group.close()
-
-        clash = Station({"lockin": SimulatedInstrument("lockin")}, name="pc-c")
-        tc = StationServer(clash)
-        tc.start()
-        with pytest.raises(ValueError, match="more than one"):
-            StationGroup([f"tcp://127.0.0.1:{ta.port}", f"tcp://127.0.0.1:{tc.port}"], timeout=3.0)
-        tc.stop()
-    finally:
-        ta.stop()
-        tb.stop()
-
-
 def test_token_guards_every_call_but_ack(tmp_path):
-    runner = RunServer([], root=tmp_path / "runs", token="s3cret")
+    runner = RunServer("tcp://127.0.0.1:1", root=tmp_path / "runs", token="s3cret")
     runner.start()
     address = f"tcp://127.0.0.1:{runner.port}"
     try:
@@ -217,7 +195,7 @@ def test_a_run_holds_the_station_until_it_ends(stack):
     station.bench.parameters["gate"].set(2.0)
     rec = client.submit(LONG)
     _wait_for_line(client, rec["id"], "started")
-    with connect(runner.servers[0], timeout=3.0) as other:
+    with connect(runner.station, timeout=3.0) as other:
         assert other.bench.gate() == 2.0  # reads pass
         with pytest.raises(ZMQInstrumentError, match=f"in use by {rec['id']}"):
             other.bench.gate(1.0)
@@ -227,29 +205,86 @@ def test_a_run_holds_the_station_until_it_ends(stack):
         other.bench.gate(1.0)  # and the station is free again
 
 
-def test_submit_is_all_or_nothing_across_servers(tmp_path):
-    stations = [Station({"a": SimulatedInstrument("a")}, name="pc-a"),
-                Station({"b": SimulatedInstrument("b")}, name="pc-b")]
-    servers = [StationServer(s) for s in stations]
-    for s in servers:
-        s.start()
-    addresses = [f"tcp://127.0.0.1:{s.port}" for s in servers]
-    runner = RunServer(addresses, root=tmp_path / "runs")
+def test_submit_is_refused_while_someone_else_holds_the_station(stack):
+    from flex.protocols.zmq import ZMQInstrument
+
+    _, runner, client, _ = stack
+    with ZMQInstrument("other", runner.station, timeout=3.0) as other:
+        other.call("leaseAcquire", {"holder": "someone", "token": "x", "ttl": 30})
+        with pytest.raises(ZMQInstrumentError, match="Cannot start.*in use by someone"):
+            client.submit("def run(station): pass\n")
+        assert client.runs() == []
+        other.call("leaseRelease", {"token": "x"})
+    assert client.wait(client.submit("def run(station): pass\n")["id"])["status"] == "done"
+
+
+def _wait_until(condition, timeout=5):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+HEAT = "def run(station, fail=False):\n    station.bench.heater(5)\n    if fail:\n        raise RuntimeError('boom')\n"
+
+
+def test_a_clean_run_leaves_the_station_as_the_script_left_it(stack):
+    station, _, client, _ = stack
+    assert client.wait(client.submit(HEAT)["id"])["status"] == "done"
+    time.sleep(0.5)
+    assert station.bench.values["heater"] == 5
+
+
+def test_a_failed_run_puts_the_station_in_its_safe_state(stack):
+    station, _, client, _ = stack
+    assert client.wait(client.submit(HEAT, params={"fail": True})["id"])["status"] == "failed"
+    assert _wait_until(lambda: station.bench.values["heater"] == 0)
+
+
+def test_an_aborted_run_puts_the_station_in_its_safe_state(stack):
+    station, _, client, _ = stack
+    rec = client.submit("import time\ndef run(station):\n    station.bench.heater(5)\n"
+                        "    print('started', flush=True)\n    time.sleep(60)\n")
+    _wait_for_line(client, rec["id"], "started")
+    client.abort(rec["id"])
+    assert client.wait(rec["id"])["status"] == "aborted"
+    assert _wait_until(lambda: station.bench.values["heater"] == 0)
+
+
+def test_a_run_records_the_experiments_it_started(stack):
+    _, _, client, _ = stack
+    script = ("from flex.runner import note_experiment\n"
+              "def run(station):\n    return [note_experiment('exp-1'), note_experiment('exp-2')]\n")
+    done = client.wait(client.submit(script)["id"])
+    assert done["status"] == "done"
+    assert done["experiments"] == ["exp-1", "exp-2"]
+    assert done["result"] == [done["id"], done["id"]]
+
+
+def test_note_experiment_is_a_no_op_outside_a_run(monkeypatch):
+    from flex.runner import RUN_DIR_ENV, RUN_ID_ENV, note_experiment
+
+    monkeypatch.delenv(RUN_ID_ENV, raising=False)
+    monkeypatch.delenv(RUN_DIR_ENV, raising=False)
+    assert note_experiment("exp-1") is None
+
+
+def test_one_token_opens_both_the_station_and_the_runner(tmp_path):
+    sim = SimulatedInstrument("bench")
+    sim.add_sim_parameter("gate", unit="V")
+    station = Station({"bench": sim}, name="teststation")
+    stations = StationServer(station, token="s3cret")
+    stations.start()
+    runner = RunServer(f"tcp://127.0.0.1:{stations.port}", root=tmp_path / "runs", token="s3cret")
     runner.start()
     try:
-        from flex.protocols.zmq import ZMQInstrument
-
-        with ZMQInstrument("other", addresses[1], timeout=3.0) as other:
-            other.call("leaseAcquire", {"holder": "someone", "token": "x", "ttl": 30})
-            with RunClient(f"tcp://127.0.0.1:{runner.port}", timeout=3.0) as client:
-                with pytest.raises(ZMQInstrumentError, match="Cannot start.*in use by someone"):
-                    client.submit("def run(station): pass\n")
-                assert client.runs() == []
-            with ZMQInstrument("first", addresses[0], timeout=3.0) as first:  # pc-a was released again
-                assert first.call("leaseAcquire", {"holder": "me", "token": "y", "ttl": 30}) is True
+        with RunClient(f"tcp://127.0.0.1:{runner.port}", timeout=3.0, token="s3cret") as client:
+            done = client.wait(client.submit("def run(station):\n    station.bench.gate(1.5)\n")["id"])
+        assert done["status"] == "done", done
+        assert sim.values["gate"] == 1.5
     finally:
         runner.stop()
-        for s in servers:
-            s.stop()
-        for st in stations:
-            st.close()
+        stations.stop()
+        station.close()

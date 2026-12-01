@@ -1,12 +1,18 @@
 """Run submitted scripts in subprocesses, one at a time, so a run outlives whoever started it.
 
-A script defines ``run(station, **params)``; ``station`` joins the servers in
-``[runner] servers``. Source, params, log and result of every run are kept
-under ``<data root>/runs/``; ``run.status``/``run.log`` events go out on port+1.
+A script defines ``run(station, **params)``; ``station`` is this PC's station
+server. Source, params, log and result of every run are kept under
+``<data root>/runs/``; ``run.status``/``run.log`` events go out on port+1.
+
+While it lasts, a run holds a lease on the station: the server refuses writes
+from anyone else. The lease is renewed as the run goes and released when it
+ends. A run that did not end cleanly (failed, aborted, killed) releases it
+with the instruction to put every instrument in its safe state, and a runner
+that dies leaves a lease that expires into the same.
 
 Abort drops an ``abort`` file that the child turns into KeyboardInterrupt, so
-``finally`` blocks can leave the hardware safe; after a grace period the child
-is killed. A file, not a signal: a background process has no console to signal.
+``finally`` blocks get to run; after a grace period the child is killed. A
+file, not a signal: a background process has no console to signal.
 """
 
 from __future__ import annotations
@@ -38,20 +44,38 @@ _LEASE_TTL = 30.0  # seconds a station stays leased without a renewal
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, name TEXT, status TEXT, entry TEXT, params TEXT,
-    source_hash TEXT, started REAL, finished REAL, error TEXT, result TEXT, dir TEXT
+    source_hash TEXT, started REAL, finished REAL, error TEXT, result TEXT, dir TEXT,
+    experiments TEXT
 )
 """
-_COLUMNS = ("id", "name", "status", "entry", "params", "source_hash", "started", "finished", "error", "result", "dir")
+_COLUMNS = ("id", "name", "status", "entry", "params", "source_hash", "started", "finished",
+            "error", "result", "dir", "experiments")
+
+#: The child's environment: the run it belongs to, and where to note the experiments it starts.
+RUN_ID_ENV, RUN_DIR_ENV = "FLEX_RUN_ID", "FLEX_RUN_DIR"
+TOKEN_ENV = "FLEX_STATION_TOKEN"
 
 
 def _new_id() -> str:
     return datetime.now().strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(2)
 
 
+def note_experiment(experiment_id: str) -> str | None:
+    """Called by an Experiment as it starts: inside a run, tie the two records
+    together. Returns the run id, or None outside a run."""
+    run_id, run_dir = os.environ.get(RUN_ID_ENV), os.environ.get(RUN_DIR_ENV)
+    if run_id and run_dir:
+        with open(Path(run_dir) / "experiments", "a", encoding="utf-8") as f:
+            f.write(experiment_id + "\n")
+    return run_id or None
+
+
 class RunServer:
-    def __init__(self, servers: list[str], *, root: Path | str, port: int | None = None,
+    def __init__(self, station: str, *, root: Path | str, port: int | None = None,
                  abort_grace: float = 10.0, call_timeout: float = 120.0, token: str = ""):
-        self.servers = servers
+        """``station``: address of the station server the runs control. ``token``: the
+        ``[server] token`` shared by that server and this runner."""
+        self.station = station
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.abort_grace = abort_grace
@@ -61,6 +85,8 @@ class RunServer:
         self.log = get_logger("runner")
         self._db = sqlite3.connect(self.root / "runs.db", check_same_thread=False)
         self._db.execute(_SCHEMA)
+        if "experiments" not in {row[1] for row in self._db.execute("PRAGMA table_info(runs)")}:
+            self._db.execute("ALTER TABLE runs ADD COLUMN experiments TEXT")  # a 2.0.0a1 runs.db
         # a previous server died mid-run: the child may be gone, the record is not trustworthy
         self._db.execute("UPDATE runs SET status = 'interrupted', finished = ? WHERE status = 'running'", (time.time(),))
         self._db.commit()
@@ -112,6 +138,11 @@ class RunServer:
                 self._router.send_multipart([identity, b"", self._handle(payload)])
             self._tick()
 
+    def active(self) -> dict[str, str] | None:
+        """The run in progress, as ``{"id", "name"}``."""
+        a = self._active
+        return {"id": a["id"], "name": a["name"]} if a else None
+
     # -- requests ----------------------------------------------------------
 
     def _handle(self, payload: bytes) -> bytes:
@@ -121,7 +152,7 @@ class RunServer:
             req_id = request.get("id")
             method, params = request.get("method"), request.get("params") or {}
             if method != "ACK" and self.token and not hmac.compare_digest(
-                    str(params.get("token", "")), self.token):
+                    str(params.get("auth", "")), self.token):
                 return self._error(req_id, -32001, "Unauthorized: wrong or missing runner token")
             if method == "ACK":
                 result: Any = "ACK"
@@ -149,58 +180,64 @@ class RunServer:
         source, entry = p["source"], p.get("entry") or "run"
         compile(source, "<submitted script>", "exec")  # fail fast on syntax errors
         run_id, token = _new_id(), secrets.token_hex(8)
-        leases = self._take_leases(run_id, token)
+        lease = self._take_lease(run_id, token)
         try:
             run_dir = self.root / run_id
             run_dir.mkdir()
             (run_dir / "script.py").write_text(source, encoding="utf-8")
             (run_dir / "run.json").write_text(
-                json.dumps({"entry": entry, "params": p.get("params") or {}, "servers": self.servers,
-                            "call_timeout": self.call_timeout, "lease": token}), encoding="utf-8")
+                json.dumps({"entry": entry, "params": p.get("params") or {}, "station": self.station,
+                            "call_timeout": self.call_timeout, "lease": token}),
+                encoding="utf-8")
             with open(run_dir / "run.log", "wb") as logfile:
                 proc = subprocess.Popen(
                     [sys.executable, "-m", "flex.runchild", str(run_dir)], stdout=logfile,
                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                    env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"},
+                    env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8",
+                         RUN_ID_ENV: run_id, RUN_DIR_ENV: str(run_dir),
+                         TOKEN_ENV: self.token},  # not written to the run folder
                 )
         except Exception:
-            self._drop_leases(leases, token)
+            self._drop_lease(lease, token, safe=False)  # nothing ran
             raise
         self._db.execute(
-            "INSERT INTO runs VALUES (?, ?, 'running', ?, ?, ?, ?, NULL, NULL, NULL, ?)",
+            "INSERT INTO runs VALUES (?, ?, 'running', ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL)",
             (run_id, p.get("name") or "", entry, json.dumps(p.get("params") or {}),
              hashlib.sha256(source.encode()).hexdigest()[:16], time.time(), str(run_dir)),
         )
         self._db.commit()
-        self._active = {"id": run_id, "proc": proc, "dir": run_dir, "offset": 0, "partial": b"",
-                        "aborting": False, "kill_at": 0.0, "leases": leases, "token": token,
+        self._active = {"id": run_id, "name": p.get("name") or "", "proc": proc, "dir": run_dir,
+                        "offset": 0, "partial": b"",
+                        "aborting": False, "kill_at": 0.0, "lease": lease, "token": token,
                         "renew_at": time.monotonic() + _LEASE_TTL / 3}
         self.log.info("Run %s started (%s)", run_id, p.get("name") or entry)
         self._publish("run.status", run=run_id, status="running")
         return self._record(run_id)
 
-    # -- station leases ------------------------------------------------------
-    # A run owns every station server it controls while it lasts; the servers
-    # refuse writes from anyone else. The lease expires on its own if we die.
+    # -- the station lease ---------------------------------------------------
 
-    def _take_leases(self, run_id: str, token: str) -> list:
-        links = []
+    def _lease_call(self, link: ZMQInstrument, method: str, **params: Any) -> Any:
+        return link.call(method, {**params, "client": "runner",
+                                  **({"auth": self.token} if self.token else {})})
+
+    def _take_lease(self, run_id: str, token: str) -> ZMQInstrument:
+        link = None
         try:
-            for address in self.servers:
-                links.append(ZMQInstrument("lease", address, timeout=3.0))
-                links[-1].call("leaseAcquire", {"holder": run_id, "token": token, "ttl": _LEASE_TTL})
-        except Exception as e:  # all or nothing
-            self._drop_leases(links, token)
+            link = ZMQInstrument("lease", self.station, timeout=3.0)
+            self._lease_call(link, "leaseAcquire", holder=run_id, token=token, ttl=_LEASE_TTL)
+        except Exception as e:
+            if link is not None:
+                link.close()
             raise RuntimeError(f"Cannot start: {e}") from None
-        return links
+        return link
 
-    def _drop_leases(self, links: list, token: str) -> None:
-        for link in links:
-            try:
-                link.call("leaseRelease", {"token": token})
-            except Exception as e:
-                self.log.warning("Could not release a station lease (it will expire): %s", e)
-            link.close()
+    def _drop_lease(self, link: ZMQInstrument, token: str, *, safe: bool) -> None:
+        try:
+            self._lease_call(link, "leaseRelease", token=token, safe=safe)
+        except Exception as e:
+            self.log.warning("Could not release the station lease (it will expire, and the "
+                             "station will be made safe): %s", e)
+        link.close()
 
     def _abort(self, run_id: str | None) -> dict:
         if not self._active or (run_id and run_id != self._active["id"]):
@@ -226,6 +263,7 @@ class RunServer:
         rec = dict(zip(_COLUMNS, row, strict=True))
         rec["params"] = json.loads(rec["params"] or "{}")
         rec["result"] = json.loads(rec["result"]) if rec["result"] else None
+        rec["experiments"] = json.loads(rec["experiments"]) if rec["experiments"] else []
         return rec
 
     def _list(self, limit: int) -> list[dict]:
@@ -252,13 +290,14 @@ class RunServer:
                 a["proc"].kill()
             if time.monotonic() > a["renew_at"]:
                 a["renew_at"] = time.monotonic() + _LEASE_TTL / 3
-                for link in a["leases"]:
-                    try:
-                        link.call("leaseAcquire", {"holder": a["id"], "token": a["token"], "ttl": _LEASE_TTL})
-                    except Exception as e:
-                        self.log.warning("Could not renew a station lease: %s", e)
+                try:
+                    self._lease_call(a["lease"], "leaseAcquire", holder=a["id"], token=a["token"],
+                                     ttl=_LEASE_TTL)
+                except Exception as e:
+                    self.log.warning("Could not renew the station lease: %s", e)
             return
-        self._drop_leases(a["leases"], a["token"])
+        clean = rc == 0 and not a["aborting"]
+        self._drop_lease(a["lease"], a["token"], safe=not clean)
         self._tail(a, final=True)
         error, result = None, None
         outcome = a["dir"] / "result.json"
@@ -272,8 +311,12 @@ class RunServer:
         else:
             status = "failed"
             error = error or f"exited with code {rc}"
-        self._db.execute("UPDATE runs SET status = ?, finished = ?, error = ?, result = ? WHERE id = ?",
-                         (status, time.time(), error, json.dumps(result) if result is not None else None, a["id"]))
+        noted = a["dir"] / "experiments"
+        experiments = noted.read_text(encoding="utf-8").split() if noted.exists() else []
+        self._db.execute(
+            "UPDATE runs SET status = ?, finished = ?, error = ?, result = ?, experiments = ? WHERE id = ?",
+            (status, time.time(), error, json.dumps(result) if result is not None else None,
+             json.dumps(experiments), a["id"]))
         self._db.commit()
         self.log.info("Run %s %s", a["id"], status)
         self._active = None
@@ -306,7 +349,7 @@ class RunClient:
         self._pub_address = f"tcp://{parts.hostname or 'localhost'}:{(parts.port or 0) + 1}"
 
     def _call(self, method: str, **params):
-        return self._link.call(method, {**params, "token": self._token})
+        return self._link.call(method, {**params, "auth": self._token})
 
     def submit(self, source: str, *, entry: str = "run", params: dict | None = None, name: str = "") -> dict:
         """Run ``entry(station, **params)`` from the script text ``source``."""

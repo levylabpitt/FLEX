@@ -1,11 +1,14 @@
 """A Station: the set of instruments wired to this PC, from flex.toml.
 
-Notebook use::
+::
 
-    station = Station.load()        # builds every [instruments.*] entry
+    station = flex.open_station()
     station.lockin.set_ao_dc(1, 0.5)
 
-Server use: ``flex serve`` hosts a Station over ZMQ (see flex.server).
+:func:`open_station` is the way in for scripts and notebooks. If this PC's
+station server (``flex serve``) is running it connects to that, so there is
+one owner of the hardware and the run lease applies; otherwise it builds the
+instruments in this process with :meth:`Station.load`.
 """
 
 from __future__ import annotations
@@ -18,6 +21,15 @@ from flex.config import FlexConfig, load_config
 from flex.events import EventBus
 from flex.instrument import Instrument
 from flex.log import get_logger
+
+
+def listening(port: int) -> bool:
+    """Whether something on this PC accepts connections on ``port``."""
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=0.3).close()
+        return True
+    except OSError:
+        return False
 
 
 class Station:
@@ -42,6 +54,10 @@ class Station:
         if not cfg.instruments:
             raise ValueError("No [instruments.*] defined in the active configuration")
         station = cls(config=cfg)
+        if listening(cfg.server.port):
+            station.log.warning(
+                "This PC's station server is already running: these are second connections "
+                "to its instruments, outside the run lease. Use flex.open_station() instead.")
         for name, spec in cfg.instruments.items():
             try:
                 instrument = spec.build(name)
@@ -63,6 +79,17 @@ class Station:
 
     def snapshot(self, *, read: bool = False) -> dict[str, Any]:
         return {name: inst.snapshot(read=read) for name, inst in self.instruments.items()}
+
+    def safe(self) -> None:
+        """Put every instrument in its safe state; failures are raised together at the end."""
+        failures = []
+        for inst in self.instruments.values():
+            try:
+                inst.make_safe()
+            except Exception as e:
+                failures.append(str(e))
+        if failures:
+            raise RuntimeError("; ".join(failures))
 
     def close(self) -> None:
         for name, inst in self.instruments.items():
@@ -88,3 +115,17 @@ class Station:
 
     def __repr__(self) -> str:
         return f"<Station '{self.name}': {', '.join(self.instruments) or 'empty'}>"
+
+
+def open_station(config: FlexConfig | str | Path | None = None):
+    """This PC's station: the running server's if there is one, else built here.
+
+    Returns a :class:`~flex.client.RemoteStation` or a :class:`Station`; the
+    two are used the same way.
+    """
+    cfg = config if isinstance(config, FlexConfig) else load_config(config)
+    if listening(cfg.server.port):
+        from flex.client import RemoteStation
+
+        return RemoteStation(f"tcp://127.0.0.1:{cfg.server.port}", token=cfg.server.token)
+    return Station.load(cfg)

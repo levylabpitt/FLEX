@@ -22,6 +22,7 @@ from flex.log import (
     remove_log_handler,
 )
 from flex.metadata import ExperimentRecord, InstrumentRecord, LogEntryRecord, NoteRecord
+from flex.runner import note_experiment
 from flex_exp.celllog import CellLogger
 
 try:
@@ -121,6 +122,10 @@ class Experiment:
         )
         self.events.emit("experiment.start", experiment=self)
         self.log.info("Experiment %s started (user: %s)", self.id, self.user)
+        #: the run this experiment belongs to, when a runner started the script
+        self.run_id = note_experiment(self.id)
+        if self.run_id:
+            self.log.info("Part of run %s", self.run_id)
 
         self._db_log_handler = None
         if self.db is not None and self.config.logs.mirror_to_db:

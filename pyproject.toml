@@ -9,6 +9,7 @@ dependencies = [
     "flex-drivers",
     "flex-nextcloud",
     "flex-asana",
+    "flex-mcp",
 ]
 
 [dependency-groups]
@@ -40,6 +41,7 @@ flex-exp = { workspace = true }
 flex-drivers = { workspace = true }
 flex-nextcloud = { workspace = true }
 flex-asana = { workspace = true }
+flex-mcp = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -59,6 +61,7 @@ known-first-party = [
     "flex_drivers",
     "flex_nextcloud",
     "flex_asana",
+    "flex_mcp",
 ]
 
 [tool.pytest.ini_options]

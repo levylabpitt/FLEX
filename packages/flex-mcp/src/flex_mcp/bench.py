@@ -1,0 +1,252 @@
+"""What an AI agent can do with a FLEX station, as plain Python.
+
+:class:`Bench` is a client of the station server and the runner, like the
+dashboard and the ``flex`` command. It adds no abilities of its own and
+removes some: it cannot set a parameter or call a write operation directly.
+Everything that changes an instrument goes into a run, which the station
+holds for a person's approval (``[runner] approval``), runs under a lease,
+checks against its limits, and follows with the safe state if it fails.
+
+:mod:`flex_mcp.server` exposes these methods as MCP tools.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime
+from importlib.resources import files
+from pathlib import Path
+from typing import Any
+
+from flex.client import RemoteStation
+from flex.config import FlexConfig, load_config
+from flex.runner import TERMINAL, RunClient
+
+#: How this client is listed on the station, and where its runs come from.
+CLIENT = "AI agent (flex-mcp)"
+ORIGIN = "mcp"
+#: Arrays longer than this are summarised instead of returned in full.
+LONGEST_ARRAY = 2000
+
+
+class Bench:
+    def __init__(self, config: FlexConfig | str | Path | None = None, *, station: str = "",
+                 runner: str = "", token: str | None = None):
+        """By default this PC's station and runner, from the active flex.toml.
+        ``station`` / ``runner`` / ``token`` point at another PC's."""
+        self.config = config if isinstance(config, FlexConfig) else load_config(config)
+        self.station_address = station or f"tcp://127.0.0.1:{self.config.server.port}"
+        self.runner_address = runner or f"tcp://127.0.0.1:{self.config.runner.port}"
+        self.token = self.config.server.token if token is None else token
+
+    # -- connections: one per request, so a restarted station is simply found again ----
+
+    @contextmanager
+    def _station(self) -> Iterator[RemoteStation]:
+        try:
+            station = RemoteStation(self.station_address, timeout=10.0, token=self.token, client=CLIENT)
+        except TimeoutError:
+            raise RuntimeError(
+                f"No FLEX station answers at {self.station_address}. FLEX has to be running on "
+                "that PC (the FLEX app, or `flex serve`); ask the user to start it.") from None
+        try:
+            yield station
+        finally:
+            station.close()
+
+    @contextmanager
+    def _runs(self) -> Iterator[RunClient]:
+        try:
+            client = RunClient(self.runner_address, timeout=10.0, token=self.token)
+        except TimeoutError:
+            raise RuntimeError(
+                f"No FLEX runner answers at {self.runner_address}. FLEX has to be running, with "
+                "`[runner] enabled` on; ask the user to start it.") from None
+        try:
+            yield client
+        finally:
+            client.close()
+
+    # -- looking ---------------------------------------------------------------------
+
+    def describe(self) -> dict[str, Any]:
+        """The station as it is now: instruments, their parameters and operations with
+        units and limits, who has control, and what failed to load."""
+        with self._station() as station:
+            info = station.describe(methods=True)
+        instruments = {}
+        for name, inst in info["instruments"].items():
+            instruments[name] = {
+                "driver": inst["class"],
+                "parameters": {
+                    p: {"unit": m["unit"], "readable": m["gettable"], "settable": m["settable"],
+                        "limits": m["limits"], "last_value": _shorten(m["cache"]), "about": m["doc"]}
+                    for p, m in inst["parameters"].items()
+                },
+                "operations": {
+                    op: {"signature": m["signature"], "changes_the_instrument": not m["read"],
+                         "limits": m["limits"], "about": m["doc"]}
+                    for op, m in inst.get("methods", {}).items()
+                },
+            }
+        return {
+            "station": info["station"],
+            "instruments": instruments,
+            "failed_to_load": info.get("failed", {}),
+            "controlled_by_run": info.get("lease"),
+            "runs_need_approval": ORIGIN in self.config.runner.approval,
+        }
+
+    def read(self, instrument: str, parameter: str) -> dict[str, Any]:
+        """Read one parameter from the instrument, now."""
+        with self._station() as station:
+            param = self._instrument(station, instrument).parameters.get(parameter)
+            if param is None:
+                raise KeyError(f"{instrument} has no parameter '{parameter}' "
+                               f"(it has: {', '.join(station.instruments[instrument].parameters) or 'none'})")
+            return {"value": _shorten(param.get()), "unit": param.unit}
+
+    def call_read(self, instrument: str, operation: str, args: list | None = None,
+                  kwargs: dict | None = None) -> Any:
+        """Call an operation that only reads. One that changes the instrument is refused:
+        that belongs in a run."""
+        with self._station() as station:
+            inst = self._instrument(station, instrument)
+            meta = inst.methods().get(operation)
+            if meta is None:
+                raise KeyError(f"{instrument} has no operation '{operation}' "
+                               f"(it has: {', '.join(inst.methods()) or 'none'})")
+            if not meta["read"]:
+                raise PermissionError(
+                    f"{instrument}.{operation} changes the instrument. It cannot be called directly; "
+                    "put it in a script and submit that as a run.")
+            return _shorten(inst.call(operation, *(args or []), **(kwargs or {})))
+
+    @staticmethod
+    def _instrument(station: RemoteStation, name: str):
+        if name not in station.instruments:
+            raise KeyError(f"No instrument '{name}' (the station has: "
+                           f"{', '.join(station.instruments) or 'none'})")
+        return station.instruments[name]
+
+    # -- acting, through runs -----------------------------------------------------------
+
+    def submit(self, script: str, params: dict | None = None, name: str = "") -> dict[str, Any]:
+        """Hand a script to the runner. With approval on, it waits for a person."""
+        with self._runs() as runs:
+            rec = runs.submit(script, params=params or {}, name=name, origin=ORIGIN)
+        return _run(rec)
+
+    def run(self, run_id: str, since_line: int = 0) -> dict[str, Any]:
+        """A run's status, result and log (the lines after ``since_line``)."""
+        with self._runs() as runs:
+            return _run(runs.run(run_id, since_line), log=True)
+
+    def wait(self, run_id: str, timeout: float = 60.0) -> dict[str, Any]:
+        """Wait up to ``timeout`` seconds for a run to end; returns where it stands either way."""
+        deadline = time.monotonic() + max(0.0, min(timeout, 600.0))
+        with self._runs() as runs:
+            while True:
+                rec = runs.run(run_id)
+                if rec["status"] in TERMINAL or time.monotonic() >= deadline:
+                    return _run(rec, log=True)
+                time.sleep(0.5)
+
+    def runs(self, limit: int = 10) -> list[dict[str, Any]]:
+        with self._runs() as runs:
+            return [_run(r) for r in runs.runs(limit)]
+
+    def abort(self) -> dict[str, Any]:
+        """Stop the run in progress. Its cleanup runs, then the station's safe state."""
+        with self._runs() as runs:
+            return runs.abort()
+
+    def safe(self) -> dict[str, Any]:
+        """Put every instrument in its safe state. Never refused."""
+        with self._station() as station:
+            station.safe()
+            return {"safe_state_requested_for": list(station.instruments)}
+
+    # -- records ---------------------------------------------------------------------
+
+    def experiments(self, limit: int = 10) -> list[dict[str, Any]]:
+        store = self.config.build_db()
+        try:
+            return [_record(e, drop=("config",)) for e in store.list_experiments(limit=limit)]
+        finally:
+            store.close()
+
+    def experiment(self, experiment_id: str) -> dict[str, Any]:
+        """One experiment with its measurements and where each data file is."""
+        store = self.config.build_db()
+        try:
+            exp = store.get_experiment(experiment_id)
+            if exp is None:
+                raise KeyError(f"No experiment '{experiment_id}'")
+            return {
+                **_record(exp, drop=("config",)),
+                "measurements": [_record(m) for m in store.list_measurements(experiment_id)],
+                "instruments": [_record(i) for i in store.list_instruments(experiment_id)],
+                "notes": [_record(n) for n in store.list_notes(experiment_id)],
+            }
+        finally:
+            store.close()
+
+    @staticmethod
+    def guide() -> str:
+        """How to write a run script for FLEX (the text of the ``flex-run`` skill)."""
+        text = files("flex_mcp").joinpath("skills/flex-run/SKILL.md").read_text(encoding="utf-8")
+        if text.startswith("---"):  # the skill's front matter is for skill loaders, not readers
+            text = text.split("---", 2)[2]
+        return text.strip()
+
+
+def _run(rec: dict, *, log: bool = False) -> dict[str, Any]:
+    out = {
+        "id": rec["id"], "name": rec["name"], "status": rec["status"], "params": rec["params"],
+        "error": rec.get("error"), "result": _shorten(rec.get("result")),
+        "experiments": rec.get("experiments") or [],
+    }
+    if log:
+        out.update(log=rec.get("log", []), log_lines=rec.get("lines", 0))
+    out["what_now"] = {
+        "pending": "Waiting for a person to approve it in the FLEX dashboard (Runs tab) or with "
+                   f"`flex approve {rec['id']}`. Tell the user, then wait for the run.",
+        "running": "Running. Wait for it, or read its log.",
+        "done": "Finished. The result and log are final.",
+        "failed": "The script raised an error; the station applied its safe state. Read the log.",
+        "aborted": "It was aborted; the station applied its safe state.",
+        "interrupted": "FLEX stopped while it ran. Its outcome is unknown.",
+        "rejected": "A person rejected it. It did not run. Ask the user what to change.",
+    }.get(rec["status"], "")
+    return out
+
+
+def _record(record: Any, drop: tuple[str, ...] = ()) -> dict[str, Any]:
+    return {k: _plain(v) for k, v in dataclasses.asdict(record).items() if k not in drop}
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return value.isoformat(timespec="seconds")
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    return value
+
+
+def _shorten(value: Any) -> Any:
+    """Long arrays as a summary: an agent needs their shape, not thousands of numbers."""
+    if isinstance(value, dict):
+        return {k: _shorten(v) for k, v in value.items()}
+    if isinstance(value, list) and len(value) > LONGEST_ARRAY:
+        numbers = [v for v in value if isinstance(v, (int, float)) and not isinstance(v, bool)]
+        summary: dict[str, Any] = {"array_of": len(value), "first": value[:20], "last": value[-20:]}
+        if len(numbers) == len(value):
+            summary.update(min=min(numbers), max=max(numbers))
+        return summary
+    return value

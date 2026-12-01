@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "flex-mcp"
+version = "2.0.0b1"
+description = "FLEX MCP server: lets an AI agent read a station and submit runs for a person's approval"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = ["flex-core", "flex-exp", "mcp>=2,<3"]
+
+[project.scripts]
+flex-mcp = "flex_mcp.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/flex_mcp"]

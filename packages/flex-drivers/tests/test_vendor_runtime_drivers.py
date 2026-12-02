@@ -1,7 +1,6 @@
 """Drivers that talk through a vendor runtime (.NET, COM, DLL), with fakes in place
 of the runtime so they run without the vendor software or hardware."""
 
-import ctypes
 
 import pytest
 
@@ -10,7 +9,6 @@ import flex_drivers.newport.nf8742 as nf8742_module
 import flex_drivers.ophir.nova as nova_module
 from flex_drivers.newport import NF8742, ConexAGP
 from flex_drivers.ophir import OphirNova
-from flex_drivers.sphere import DScan
 
 # -- Newport CONEX-AGP -----------------------------------------------------------
 
@@ -218,75 +216,4 @@ def test_ophir_wrong_or_missing_meter(ophir, monkeypatch):
         OphirNova()
 
 
-# -- Sphere d-scan ---------------------------------------------------------------
-
-
-class FakeDScanLib:
-    """The DLL's C functions; a nonzero return is an error with a message."""
-
-    def __init__(self):
-        self.insertion, self.fail_next, self.destroyed = 12.3456, False, False
-
-    def dscan_INVALID_HANDLE(self):
-        return 0xFFFFFFFF
-
-    def dscan_ERROR_MESSAGE_BUFFER_LEN(self):
-        return 64
-
-    def dscan_GetLastStatusMessage(self, buffer, size):
-        buffer.value = b"wedge jammed  "
-
-    def dscan_Create(self, serial, handle_ref):
-        handle_ref._obj.value = 7
-        return 0
-
-    def dscan_Connect(self, handle):
-        return 0
-
-    def dscan_Disconnect(self, handle):
-        return 0
-
-    def dscan_Destroy(self, handle):
-        self.destroyed = True
-        return 0
-
-    def dscan_IsConnected(self, handle):
-        return 1
-
-    def dscanComp_GetFullInsertionRange(self, handle, start, stop):
-        start._obj.value, stop._obj.value = 0.0, 20.0
-        return 0
-
-    def dscanComp_GetInsertion(self, handle, out):
-        out._obj.value = self.insertion
-        return 0
-
-    def dscanComp_SetInsertion(self, handle, value):
-        if self.fail_next:
-            return 1
-        self.insertion = value.value
-        return 0
-
-
-@pytest.fixture
-def dscan_lib(monkeypatch):
-    lib = FakeDScanLib()
-    monkeypatch.setattr(ctypes.cdll, "LoadLibrary", lambda path: lib)
-    return lib
-
-
-def test_dscan_insertion(dscan_lib):
-    with DScan(library="dscan-library.dll") as scan:
-        assert scan.is_connected()
-        assert scan.get_full_insertion_range() == (0.0, 20.0)
-        assert scan.parameters["insertion"].get() == 12.346
-        scan.parameters["insertion"].set(5.0)
-        assert dscan_lib.insertion == 5.0
-    assert dscan_lib.destroyed
-
-
-def test_dscan_error_carries_the_library_message(dscan_lib):
-    with DScan(library="dscan-library.dll") as scan:
-        dscan_lib.fail_next = True
-        with pytest.raises(RuntimeError, match="wedge jammed"):
-            scan.set_insertion(1.0)
+# The Sphere d-scan has its own tests: test_dscan.py

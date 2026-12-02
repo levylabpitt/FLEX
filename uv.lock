@@ -13,6 +13,7 @@ members = [
     "flex-asana",
     "flex-core",
     "flex-drivers",
+    "flex-dscan",
     "flex-exp",
     "flex-mcp",
     "flex-nextcloud",
@@ -636,7 +637,9 @@ all = [
     { name = "nptdms" },
     { name = "pillow" },
     { name = "psycopg", extra = ["binary"] },
+    { name = "pyqtgraph" },
     { name = "pyserial" },
+    { name = "pyside6-essentials" },
     { name = "pystray" },
     { name = "pyvisa" },
     { name = "pywebview" },
@@ -650,6 +653,10 @@ app = [
     { name = "pywebview" },
     { name = "uvicorn" },
     { name = "websockets" },
+]
+gui = [
+    { name = "pyqtgraph" },
+    { name = "pyside6-essentials" },
 ]
 postgres = [
     { name = "psycopg", extra = ["binary"] },
@@ -667,7 +674,7 @@ visa = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", marker = "extra == 'app'", specifier = ">=0.110" },
-    { name = "flex-core", extras = ["visa", "serial", "postgres", "tdms", "app"], marker = "extra == 'all'", editable = "packages/flex-core" },
+    { name = "flex-core", extras = ["visa", "serial", "postgres", "tdms", "app", "gui"], marker = "extra == 'all'", editable = "packages/flex-core" },
     { name = "h5py", specifier = ">=3.10" },
     { name = "nptdms", marker = "extra == 'tdms'", specifier = ">=1.9" },
     { name = "numpy", specifier = ">=1.26" },
@@ -675,7 +682,9 @@ requires-dist = [
     { name = "platformdirs", specifier = ">=4" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'postgres'", specifier = ">=3.1" },
     { name = "pydantic", specifier = ">=2.7" },
+    { name = "pyqtgraph", marker = "extra == 'gui'", specifier = ">=0.14.0" },
     { name = "pyserial", marker = "extra == 'serial'", specifier = ">=3.5" },
+    { name = "pyside6-essentials", marker = "extra == 'gui'", specifier = ">=6.12" },
     { name = "pystray", marker = "extra == 'app'", specifier = ">=0.19" },
     { name = "pyvisa", marker = "extra == 'visa'", specifier = ">=1.14" },
     { name = "pywebview", marker = "extra == 'app'", specifier = ">=5.1" },
@@ -685,7 +694,7 @@ requires-dist = [
     { name = "uvicorn", marker = "extra == 'app'", specifier = ">=0.29" },
     { name = "websockets", marker = "extra == 'app'", specifier = ">=12" },
 ]
-provides-extras = ["visa", "app", "serial", "postgres", "tdms", "all"]
+provides-extras = ["visa", "app", "serial", "postgres", "tdms", "gui", "all"]
 
 [[package]]
 name = "flex-drivers"
@@ -708,6 +717,24 @@ requires-dist = [
     { name = "pywin32", marker = "sys_platform == 'win32' and extra == 'windows'", specifier = ">=306" },
 ]
 provides-extras = ["windows"]
+
+[[package]]
+name = "flex-dscan"
+version = "0.1.0"
+source = { editable = "apps/flex-dscan" }
+dependencies = [
+    { name = "flex-core", extra = ["gui"] },
+    { name = "flex-drivers" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "flex-core", extras = ["gui"], editable = "packages/flex-core" },
+    { name = "flex-drivers", editable = "packages/flex-drivers" },
+    { name = "numpy", specifier = ">=1.26" },
+]
 
 [[package]]
 name = "flex-exp"
@@ -761,23 +788,19 @@ name = "flex-pulse-shaper"
 version = "0.2.0"
 source = { editable = "apps/flex-pulse-shaper" }
 dependencies = [
-    { name = "flex-core" },
+    { name = "flex-core", extra = ["gui"] },
     { name = "flex-drivers" },
     { name = "matplotlib" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "pyqtgraph" },
-    { name = "pyside6-essentials" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "flex-core", editable = "packages/flex-core" },
+    { name = "flex-core", extras = ["gui"], editable = "packages/flex-core" },
     { name = "flex-drivers", editable = "packages/flex-drivers" },
     { name = "matplotlib", specifier = ">=3.8" },
     { name = "numpy", specifier = ">=1.26" },
-    { name = "pyqtgraph", specifier = ">=0.14.0" },
-    { name = "pyside6-essentials", specifier = ">=6.12" },
 ]
 
 [[package]]
@@ -789,6 +812,7 @@ dependencies = [
     { name = "flex-asana" },
     { name = "flex-core", extra = ["all"] },
     { name = "flex-drivers" },
+    { name = "flex-dscan" },
     { name = "flex-mcp" },
     { name = "flex-nextcloud" },
     { name = "flex-pulse-shaper" },
@@ -813,6 +837,7 @@ requires-dist = [
     { name = "flex-asana", editable = "packages/flex-asana" },
     { name = "flex-core", extras = ["all"], editable = "packages/flex-core" },
     { name = "flex-drivers", editable = "packages/flex-drivers" },
+    { name = "flex-dscan", editable = "apps/flex-dscan" },
     { name = "flex-mcp", editable = "packages/flex-mcp" },
     { name = "flex-nextcloud", editable = "packages/flex-nextcloud" },
     { name = "flex-pulse-shaper", editable = "apps/flex-pulse-shaper" },

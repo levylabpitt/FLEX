@@ -11,6 +11,7 @@ dependencies = [
     "flex-asana",
     "flex-mcp",
     "flex-pulse-shaper",
+    "flex-dscan",
 ]
 
 [dependency-groups]
@@ -44,6 +45,7 @@ flex-nextcloud = { workspace = true }
 flex-asana = { workspace = true }
 flex-mcp = { workspace = true }
 flex-pulse-shaper = { workspace = true }
+flex-dscan = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -65,6 +67,7 @@ known-first-party = [
     "flex_asana",
     "flex_mcp",
     "flex_pulse_shaper",
+    "flex_dscan",
 ]
 
 [tool.pytest.ini_options]

@@ -78,8 +78,11 @@ it reaches the hardware.
 ## Apps
 
 An app is a package in the repository's `apps/` folder that brings together a
-composite instrument, its desktop program, and its procedures. The first one
-is `apps/flex-pulse-shaper`.
+composite instrument, its desktop program, and its procedures. There are two:
+`apps/flex-pulse-shaper`, built on a composite instrument (an SLM and a
+spectrometer), and `apps/flex-dscan`, built on a single driver (Sphere's
+d-scan, `flex_drivers.sphere.dscan`) with procedures that combine it with any
+other instrument, such as reading a lock-in against the wedge insertion.
 
 ### Layout
 
@@ -90,9 +93,10 @@ apps/flex-pulse-shaper/
   src/flex_pulse_shaper/
     __init__.py        APP: how FLEX lists and starts the program
     __main__.py        python -m flex_pulse_shaper starts the program
-    instrument.py      the composite instrument
-    rig.py             the setup as plain Python: what the program and the routines use
-    station.py         the same interface, through a FLEX station
+    instrument.py      the composite instrument: its operations and its state
+    hardware.py        what the instrument does with its parts (private to it)
+    rig.py             the program's view of the instrument: arrays, local binning
+    station.py         finding the station's instrument
     sim.py             the simulation
     routines/          calibration and shaping procedures
     gui/               the desktop program
@@ -137,10 +141,34 @@ An app's program works in two ways and picks between them when it starts:
 A program must never open the instruments while the station holds them. If
 asked to (`--standalone`), the pulse shaper refuses and says why.
 
-The pulse shaper does this with one seam: its routines and its interface talk
-to a `Rig`, and in station mode that is a `StationRig` with the same methods,
-which forwards them to the station's `PulseShaper`. Nothing above the rig
-knows which mode it is in.
+The way to make both modes cheap is to let **the program talk to the
+composite instrument, and only through its operations.** On its own, the
+program makes its own instance and attaches the hardware it opens; through a
+station, it is handed the station's proxy of the same class. Both have the
+same operations, so everything above them (the window, the routines) is one
+code path:
+
+```python
+from flex.appkit import open_instrument
+
+shaper, station = open_instrument(PulseShaper, local=lambda: PulseShaper("shaper"),
+                                  client="Pulse shaper app")
+```
+
+Three rules make this work:
+
+- **Operations take and return plain data:** lists, numbers, dicts. A local
+  call and a call through the station then return the same thing.
+- **The state lives in the instrument:** levels, background, calibration.
+  The program keeps only what it needs to draw, and reads the rest back.
+- **Connecting hardware is not an operation.** The pulse shaper's
+  `attach(slm=..., spectrometer=...)` is marked `@local`, so the program that
+  holds the instrument object can use it and a station never offers it.
+
+The pulse shaper's program and routines work through a small `Rig` over the
+instrument, which turns lists into numpy arrays and bins spectra per stripe
+locally. It is the same `Rig` in both modes. `flex new app` generates an app
+built this way.
 
 ### A guide for AI agents
 
@@ -166,14 +194,13 @@ closed-loop optimisation, is a procedure: a function that takes the rig and
 calls its operations. Procedures run in the program, or in a run script:
 
 ```python
+from flex_pulse_shaper.rig import Context, Rig
 from flex_pulse_shaper.routines.shaping import run_shape
 from flex_pulse_shaper.shapes import ShapeSpec, design
-from flex_pulse_shaper.station import StationRig
-from flex_pulse_shaper.rig import Context
 
 
 def run(station, low=760, high=860):
-    rig = StationRig(station.shaper)
+    rig = Rig(station.shaper)
     d = design(ShapeSpec(band=(low, high), preset="Gaussian"), rig.pixelmap.wavelength())
     result = run_shape(rig, Context(), d, iterations=3)
     return {"rms": result.rms}

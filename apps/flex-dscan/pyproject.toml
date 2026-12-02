@@ -1,0 +1,29 @@
+[project]
+name = "flex-dscan"
+version = "0.1.0"
+description = "d-scan pulse measurement and compression (Sphere Ultrafast Photonics): a desktop app on FLEX's driver"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+# Sphere's own library, dscanpy, is installed separately from the file Sphere supplies:
+# its licence does not allow redistributing it. Without it the app runs on the simulation.
+dependencies = [
+    "flex-core[gui]",
+    "flex-drivers",
+    "numpy>=1.26",
+]
+
+# the desktop app, without a console window
+[project.gui-scripts]
+flex-dscan = "flex_dscan.gui.app:main"
+
+# what FLEX finds once this package is installed (the driver itself is flex-drivers' sphere.dscan)
+[project.entry-points."flex.apps"]
+dscan = "flex_dscan:APP"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/flex_dscan"]

@@ -74,6 +74,7 @@ nav:
   - Tutorials:
       - Write a driver: tutorials/write-a-driver.md
       - Add instruments (IF, VISA, serial): tutorials/add-instruments.md
+      - Write an app: tutorials/write-an-app.md
       - LevyLab setup: levylab.md
   - Reference:
       - Drivers: reference/drivers/

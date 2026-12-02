@@ -12,7 +12,7 @@ from rich.table import Column, Table
 
 app = typer.Typer(help="FLEX: Framework for Laboratory EXperiments", no_args_is_help=True)
 config_app = typer.Typer(help="Inspect and validate the active configuration", no_args_is_help=True)
-new_app = typer.Typer(help="Scaffold new drivers and packages", no_args_is_help=True)
+new_app = typer.Typer(help="Scaffold new drivers, packages and apps", no_args_is_help=True)
 app.add_typer(config_app, name="config")
 app.add_typer(new_app, name="new")
 
@@ -191,15 +191,43 @@ def new_driver(
     name: str = typer.Argument(help="Class name, e.g. Keithley2400"),
     protocol: str = typer.Option("visa", help="visa | tcp | serial | zmq"),
     out: Path = typer.Option(Path("."), help="Output directory"),
+    tests: bool = typer.Option(True, "--tests/--no-tests", help="Also write test_<name>.py"),
 ):
-    """Generate a driver skeleton."""
-    from flex.cli.scaffold import driver_template
+    """Generate a driver, with its simulation and a test that passes on it."""
+    from flex.cli.scaffold import driver_template, driver_test_template
 
     path = out / f"{name.lower()}.py"
-    if path.exists():
-        raise typer.BadParameter(f"{path} already exists")
-    path.write_text(driver_template(name, protocol), encoding="utf-8")
+    test = out / f"test_{name.lower()}.py"
+    for target in (path, test) if tests else (path,):
+        if target.exists():
+            raise typer.BadParameter(f"{target} already exists")
+    try:
+        code = driver_template(name, protocol)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from None
+    path.write_text(code, encoding="utf-8")
     console.print(f"[green]Created[/] {path}")
+    if tests:
+        test.write_text(driver_test_template(name), encoding="utf-8")
+        console.print(f"[green]Created[/] {test}  (run it with: pytest {test})")
+
+
+@new_app.command("app")
+def new_app_cmd(
+    name: str = typer.Argument(help='App name, e.g. "pulse-shaper" or "Pulse Shaper"'),
+    out: Path = typer.Option(Path("apps"), help="Output directory"),
+):
+    """Generate a complete app: an instrument with its simulation, a window, a guide and tests."""
+    from flex.cli.scaffold import app_names, create_app
+
+    try:
+        names = app_names(name)
+        root = create_app(name, out)
+    except (ValueError, FileExistsError) as e:
+        raise typer.BadParameter(str(e)) from None
+    console.print(f"[green]Created[/] {root}")
+    console.print(f"  try it:   python -m {names['module']} --sim   (after: pip install -e {root})")
+    console.print(f"  test it:  pytest {root / 'tests'}")
 
 
 @new_app.command("package")

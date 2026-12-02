@@ -1,66 +1,59 @@
-# Add instruments: IF, VISA and serial
+# Add instruments: a LabVIEW app, VISA and serial
 
-[Write a driver](write-a-driver.md) shows the mechanics of one driver. This
-page shows how a driver fits into the rest of FLEX, and why, using the three
-cases you will meet in the lab:
+[Write a driver](write-a-driver.md) explains the parts of one driver. This
+page adds three instruments to a station end to end, the three kinds met in
+the lab:
 
-- a new instrument with its own **LabVIEW app** (Instrument Framework, "IF")
-- a motorized stage on **VISA**
-- an amplifier on a **serial** port
+- a Hall probe with its own **LabVIEW app** (Instrument Framework, over ZMQ);
+- a motorized stage on **VISA**;
+- an amplifier on a **serial** port.
 
-## The rule behind the design
+## Why drivers look the way they do
 
 A driver is the only code that knows an instrument's language. Everything
-else (the station server, the client proxy, the runner, the dashboard, data
-files) is generic: it asks the driver what it offers and works with that.
+else is generic: it asks the driver what it offers and works with that.
 
 ```
- script / notebook / dashboard            generic: knows no instrument
+ script · notebook · dashboard · AI agent       knows no instrument
         │  "call stage.move_to(5)"
         ▼
- station server  (flex serve)             generic: leases, queues, events
+ station server  (flex serve)                   access, queues, limits, lease
         │
         ▼
- YOUR DRIVER                               the only instrument-specific code
-   parameters + methods                    "move_to(5)" -> "MOVE 5.0"
+ YOUR DRIVER                                     the only instrument-specific code
+   parameters + operations + limits + safe()     "move_to(5)" -> "MOVE 5.0"
         │
         ▼
- protocol base class                       flex-core: the connection
-   VISAInstrument · SerialInstrument · ZMQInstrument
+ protocol base class                             the connection
+   ZMQInstrument · VISAInstrument · SerialInstrument
         │
         ▼
- the instrument  (GPIB / COM port / LabVIEW app)
+ the instrument  (LabVIEW app / GPIB / COM port)
 ```
 
-Two consequences, and they decide most of what follows:
+Two consequences:
 
-- **Write the driver once, against the instrument.** Scripts on any PC, the
-  dashboard and the runner reach it through the server. Nothing is
-  duplicated per client, and a fix lands in one place.
-- **A driver describes itself by being Python.** Its parameters are what the
-  dashboard shows; its parameters and public methods are what remote scripts
-  can call.
-  There is no separate interface file to keep in sync.
+- **Write the driver once.** Every client reaches the instrument through the
+  station. A fix lands in one place.
+- **The driver describes itself.** Its parameters are what the dashboard
+  shows; its operations, with their docstrings and limits, are what scripts
+  and agents can call. There is no separate interface file.
 
-## Pick the base from how you reach the instrument
+Each driver below starts from the template:
 
-| The instrument is reached by | Base class | You talk to it with |
-|---|---|---|
-| a LabVIEW app (ZMQ, JSON-RPC) | `ZMQInstrument` | `self.call("verb", params)` |
-| VISA: GPIB, USB-TMC, TCPIP | `VISAInstrument` | `self.query(cmd)`, `self.write(cmd)` |
-| a COM port | `SerialInstrument` | `self.query(cmd)`, `self.write(cmd)` |
+```
+flex new driver HallProbe --protocol zmq
+flex new driver Stage --protocol visa
+flex new driver Amplifier --protocol serial
+```
 
-The base opens the connection in `__init__` and raises if it cannot. A
-driver that fails to connect never takes the station down: the server skips
-it and shows it as "failed to load" with the reason.
+## 1. A LabVIEW app: the Hall probe
 
-## 1. An IF app: the Hall probe
-
-A LabVIEW app already exists and answers JSON-RPC verbs. The driver is a
-thin, faithful wrapper: it keeps the app's verb and key spellings on the
-wire and gives them Python names.
+The app already exists and answers JSON-RPC verbs. The driver keeps the
+app's verbs and keys on the wire and gives them Python names.
 
 ```python
+from flex.instrument import Enum, limits
 from flex.protocols import ZMQInstrument
 
 
@@ -69,82 +62,77 @@ class HallProbe(ZMQInstrument):
 
     def __init__(self, name="hall", address="tcp://localhost:29300", **kwargs):
         super().__init__(name, address, **kwargs)
-        self.add_parameter("field", getter=self.get_field, unit="T")
+        self.add_parameter("field", getter=self.get_field, unit="T", doc="Measured field")
 
     def get_field(self) -> float:
+        """The measured field (T)."""
         reply = self.call("getField")
         return reply["field"] if isinstance(reply, dict) else reply
 
+    @limits(tesla=Enum(0.1, 1.0, 10.0))
     def set_range(self, tesla: float) -> None:
+        """Set the measurement range (T): 0.1, 1 or 10."""
         self.call("setRange", {"Range": tesla})
 ```
 
-Why it looks like this:
+- **Exact verbs and keys on the wire.** The app is the reference. A mismatch
+  is a bug in the driver.
+- **Unwrap replies in the driver.** Apps answer in different shapes: a bare
+  number, a dict, `null` for setters. Callers should get a number.
+- **`lv_class`** lets `CESession` recognise the app on a lab PC.
 
-- **Exact verbs on the wire, snake_case in Python.** `set_range` sends
-  `setRange` with the key `Range`, copied from the app. The LabVIEW side is
-  the reference, so a mismatch is a bug in the driver, not in the app.
-- **Unwrap replies in the driver.** Apps answer in different shapes (a bare
-  number, a dict, `null` for setters). Callers should get a number. If you
-  also want the full reply, keep a second method for it
-  (`get_field_status`), as the PPMS driver does for temperature.
-- **`field` is a parameter, `set_range` a method.** Anything you will sweep,
-  log or plot is a parameter, because it carries a name and a unit into data
-  files and the dashboard. One-off actions are methods.
-- **`lv_class`** is the app's LabVIEW class name. It lets `CESession`
-  recognise the app on a lab PC. Skip it if the app has no class name.
-
-To find an app's verbs, connect and call `help()`: it lists what the app
-implements. Run a read-only probe first (see `examples/experiments/probe.py`)
-and look at the real replies before writing the unwrapping.
+To find an app's verbs, connect and call `help()`. Look at real replies with
+a read-only probe (`examples/experiments/probe.py`) before writing the
+unwrapping. Test against `FakeIFServer` with the verbs the app answers.
 
 ## 2. VISA: the motorized stage
-
-The stage speaks text commands. The base gives `query` and `write`; the
-driver turns them into parameters and actions.
 
 ```python
 import time
 
-from flex.instrument import Numbers
+from flex.instrument import Numbers, read
 from flex.protocols import VISAInstrument
 
 
 class Stage(VISAInstrument):
     def __init__(self, name="stage", resource="GPIB0::7::INSTR", **kwargs):
         super().__init__(name, resource, read_termination="\r\n", **kwargs)
-        self.add_parameter(
-            "position", get_cmd="POS?", set_cmd="MOVE {}",
-            get_parser=float, unit="mm", vals=Numbers(0, 50),
-        )
+        self.add_parameter("position", get_cmd="POS?", set_cmd="MOVE {}", get_parser=float,
+                           unit="mm", vals=Numbers(0, 50), doc="Stage position")
 
-    def is_moving(self) -> bool:
+    @read
+    def moving(self) -> bool:
+        """Whether the stage is moving."""
         return self.query("MOT?") == "1"
 
     def wait_until_stopped(self, timeout: float = 60.0, poll: float = 0.1) -> None:
+        """Wait for the motion to end; raises after ``timeout`` seconds."""
         began = time.monotonic()
-        while self.is_moving():
+        while self.moving():
             if time.monotonic() - began > timeout:
-                raise TimeoutError(f"Stage still moving after {timeout:.0f} s")
+                raise TimeoutError(f"stage still moving after {timeout:.0f} s")
             time.sleep(poll)
 
     def stop(self) -> None:
+        """Stop any motion."""
         self.write("STOP")
+
+    def safe(self) -> None:
+        """Stop: a stage left moving can crash."""
+        self.stop()
 ```
 
-Why:
-
-- **`get_cmd` / `set_cmd` for plain commands.** One line each, no wrapper
-  functions. `get_parser` turns the reply text into a number.
-- **`vals=Numbers(0, 50)` rejects a bad setpoint before it reaches the
-  hardware.** Put a validator on anything that can crash a stage, burn a
-  sample or overheat a magnet.
-- **Waiting has a timeout.** A move that never finishes should fail loudly,
-  not hang a run.
-- **Keep driver calls short.** The server runs one command at a time per
-  instrument. A method that blocks for minutes also blocks every other
-  command to that stage, including the `stop()` an abort needs. For long
-  motions, start the move and poll from the script instead.
+- **`vals=Numbers(0, 50)`** refuses a position past the end of travel before
+  it is sent.
+- **`moving()` is marked `@read`.** Its name does not say so, and a run's
+  status checks would otherwise be refused while someone else holds the
+  station.
+- **Waiting has a timeout.** A move that never finishes fails instead of
+  hanging a run.
+- **Keep operations short.** The station runs one command at a time per
+  instrument. A method that blocks for minutes also blocks the `stop()` an
+  abort needs. Start long motions and poll from the script.
+- **`safe()` stops the stage.** That is right for this stage in any setup.
 
 ## 3. Serial: the amplifier
 
@@ -156,32 +144,26 @@ from flex.protocols import SerialInstrument
 class Amplifier(SerialInstrument):
     def __init__(self, name="amp", port="COM4", baudrate=19200, **kwargs):
         super().__init__(name, port, baudrate=baudrate, terminator=b"\r", **kwargs)
-        self.add_parameter(
-            "gain", get_cmd="GAIN?", set_cmd="GAIN {}",
-            get_parser=int, vals=Enum(1, 10, 100, 1000),
-        )
-        self.add_parameter("coupling", get_cmd="CPL?", set_cmd="CPL {}", vals=Enum("AC", "DC"))
+        self.add_parameter("gain", get_cmd="GAIN?", set_cmd="GAIN {}", get_parser=int,
+                           vals=Enum(1, 10, 100, 1000), doc="Gain")
+        self.add_parameter("coupling", get_cmd="CPL?", set_cmd="CPL {}",
+                           vals=Enum("AC", "DC"), doc="Input coupling")
 
     def idn(self) -> dict[str, str | None]:
+        """Identification: this amplifier does not understand *IDN?."""
         return {"vendor": "Acme", "model": self.query("ID?"), "serial": None, "firmware": None}
 ```
 
-Why:
-
-- **The serial settings belong to the instrument, so they live in the
-  driver.** Line terminator and encoding are fixed by the amplifier. The
-  baud rate may differ per unit, so it is an argument that `flex.toml` can
-  override.
-- **`Enum` lists the legal values.** The amplifier only has four gains, so
-  anything else is rejected before it is sent.
-- **Override `idn()` for non-SCPI instruments.** The default sends `*IDN?`,
-  which most serial devices do not understand.
+- **Serial settings that belong to the instrument live in the driver.** The
+  terminator is fixed by the amplifier. The baud rate can differ per unit, so
+  it is an argument `flex.toml` can set.
+- **`Enum` lists the legal values.** Anything else is refused.
+- **Override `idn()` for instruments that are not SCPI.**
 
 ## Wire them into the station
 
-Put the three classes in a package (`flex new package flex-drivers-mylab`
-scaffolds one) or any importable module, then list them in the PC's
-`flex.toml`:
+Put the drivers in a package (`flex new package flex-drivers-mylab`) and list
+them in the PC's `flex.toml`, with limits and safe states for this setup:
 
 ```toml
 [instruments.hall]
@@ -192,68 +174,59 @@ address = "tcp://localhost:29300"
 driver  = "flex_drivers_mylab.stage:Stage"
 address = "GPIB0::7::INSTR"
 
+[instruments.stage.limits]
+position = [5, 45]          # the sample holder is in the way at the ends
+
 [instruments.amp]
 driver   = "flex_drivers_mylab.amp:Amplifier"
 address  = "COM4"
 baudrate = 9600
+
+[instruments.amp.safe]
+gain = 1
 ```
 
-- `driver` is a `module:Class` reference, so nothing needs registering.
-  Short names like `levylab.lockin` exist only for drivers inside
-  `flex-drivers` (its `CATALOG`; see
-  [Write a driver](write-a-driver.md#5-optional-use-it-from-flextoml)).
-- `address` is the first argument after the name: a ZMQ address, a VISA
-  resource string, or a COM port. Any other key (`baudrate`) is passed to the
-  driver as a keyword.
-
-Start the station (the tray app, or `flex serve`) and the three drivers
-become one station:
+Start FLEX and the three drivers become one station:
 
 ```
- script · notebook · dashboard             clients, on any PC
-          │  FLEX station protocol (call / get / set / describe)
+ script · notebook · dashboard · AI agent       clients, on any PC
+          │
           ▼
- ┌─ flex serve ─────────────────────────────────────────────┐
- │  one worker thread per instrument                         │
- │                                                           │
- │  hall: HallProbe     stage: Stage        amp: Amplifier   │
- │   ZMQInstrument       VISAInstrument      SerialInstrument│
- └───────┬──────────────────────┬────────────────────┬──────┘
+ ┌─ flex serve ──────────────────────────────────────────────┐
+ │  one worker per instrument                                  │
+ │  hall: HallProbe      stage: Stage        amp: Amplifier    │
+ └───────┬──────────────────────┬────────────────────┬────────┘
          │ ZMQ                  │ VISA               │ COM4
          ▼                      ▼                    ▼
    LabVIEW Hall app        motorized stage        amplifier
 ```
 
-From here you get, with no extra code:
+With no further code:
 
 ```python
-station.hall.field()               # parameter read
-station.stage.position(12.5)       # parameter set, validated
-station.stage.wait_until_stopped() # any public method
+station = flex.open_station()
+station.hall.field()               # a read
+station.stage.position(12.5)       # a write, within the station's limits
+station.stage.wait_until_stopped()
 station.amp.gain(100)
 ```
 
-The dashboard's Station tab shows all three with live readouts and input
-boxes, derived from the parameters. A run script holds the station's lease
-while it runs, so nobody else's writes interleave with it.
+The dashboard shows all three with live values and their limits. A run holds
+the station while it runs, and a failed run leaves the stage stopped and the
+amplifier at gain 1.
+
+Try the station before the hardware is connected by adding `simulate = true`
+to each entry: every driver from the template has a simulation.
 
 ## What keeps a driver compatible with all this
 
-- **Public methods are the remote API.** Names starting with `_` stay
-  private and cannot be called remotely.
+- **Public methods are operations.** Give each a docstring. Names starting
+  with `_` stay private.
 - **Return plain values.** Numbers, strings, lists, dicts and numpy arrays
-  cross the wire as JSON (the server converts numpy values).
-- **Connect in `__init__`, release in `close()`.** The server calls
-  `close()` on shutdown; make it safe to call twice.
-- **Raise, don't print.** An exception becomes an error reply the caller
-  sees. A printed message is lost in a background process.
-
-## Test without the hardware
-
-Each base has an easy stand-in; see [Write a driver](write-a-driver.md#7-test-without-hardware):
-
-- **IF drivers:** `FakeIFServer` answers JSON-RPC verbs and records what the
-  driver sent, so you can assert on the exact verb and key spelling.
-- **VISA and serial:** a small fake resource that records the commands
-  written and returns canned replies (see
-  `packages/flex-drivers/tests/test_sr7270.py`).
+  cross the wire as JSON.
+- **Connect in `__init__`, release in `close()`.** `close()` may be called
+  twice.
+- **Raise, don't print.** An exception becomes an error the caller sees. A
+  printed message is lost in a background process.
+- **Run `check_driver_class` in the driver's tests.** It checks all of the
+  above. See [Write a driver](write-a-driver.md#5-test).

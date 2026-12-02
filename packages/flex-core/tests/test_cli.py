@@ -87,7 +87,9 @@ def test_new_driver(tmp_path):
     assert result.exit_code == 0
     code = (tmp_path / "keithley2400.py").read_text(encoding="utf-8")
     assert "class Keithley2400(VISAInstrument)" in code
+    assert "@limits(" in code and "@read" in code and "def safe(" in code and "def simulated(" in code
     compile(code, "driver.py", "exec")  # generated code must be valid Python
+    assert "check_driver_class(Keithley2400)" in (tmp_path / "test_keithley2400.py").read_text(encoding="utf-8")
 
 
 def test_new_driver_zmq(tmp_path):

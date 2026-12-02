@@ -28,10 +28,11 @@ Every command of the `flex` command-line tool. Global behavior: running
 
 | Command | Does |
 |---|---|
-| `flex new driver <Name>` | Write a driver skeleton `<name>.py` in the current directory. `--protocol visa\|tcp\|serial\|zmq` picks the base class (default `visa`); `--out <dir>` changes the destination. Refuses to overwrite. |
+| `flex new driver <Name>` | Write a driver `<name>.py` and its test `test_<name>.py` in the current directory. The driver has an example parameter with limits, a limited write operation, a read operation, a safe state and a simulation; the test runs `flex.testing.check_driver_class` on the simulation and passes as generated. `--protocol visa\|tcp\|serial\|zmq` picks the base class (default `visa`); `--no-tests` skips the test; `--out <dir>` changes the destination. Refuses to overwrite. |
 | `flex new package <name>` | Create an installable driver-package skeleton (`pyproject.toml`, `src/<module>/__init__.py`, `tests/`). `--out <dir>` changes the destination. Its drivers are named in flex.toml as `driver = "<module>.<file>:<Class>"`. |
+| `flex new app <name>` | Create a complete app in `apps/flex-<name>` (`--out <dir>` to change): a composite instrument with its simulation, a window that works on its own and through a FLEX station, a guide for AI agents, tests, and the entry points FLEX finds it by. It runs on its simulation as generated. Refuses an existing folder. See [Write an app](../tutorials/write-an-app.md). |
 
-See [Write a driver](../tutorials/write-a-driver.md) for both in context.
+See [Write a driver](../tutorials/write-a-driver.md) and [Write an app](../tutorials/write-an-app.md).
 
 ## Station and runs
 

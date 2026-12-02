@@ -4,7 +4,7 @@ are in ``flex.protocols``."""
 
 from flex.instrument.base import Instrument
 from flex.instrument.parameter import Enum, Numbers, Parameter
-from flex.instrument.rules import limits, read, write
+from flex.instrument.rules import limits, local, read, write
 from flex.instrument.simulated import SimulatedInstrument
 
 __all__ = [
@@ -14,6 +14,7 @@ __all__ = [
     "Parameter",
     "SimulatedInstrument",
     "limits",
+    "local",
     "read",
     "write",
 ]

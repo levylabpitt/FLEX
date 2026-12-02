@@ -58,8 +58,10 @@ class Instrument:
 
         return SimulatedInstrument(name)
 
-    def use(self, **components: Instrument) -> None:
-        """Register the instruments this one is built from, checked against :attr:`uses`."""
+    def use(self, **components: Instrument | None) -> None:
+        """Register the instruments this one is built from, checked against :attr:`uses`.
+        A part given as None is absent for now (an app that connects its hardware
+        one piece at a time); it must still be named."""
         declared = type(self).uses
         unknown = set(components) - set(declared) if declared else set()
         if unknown:
@@ -69,10 +71,10 @@ class Instrument:
             raise TypeError(f"{type(self).__name__} needs {', '.join(sorted(missing))}")
         for slot, part in components.items():
             wanted = declared.get(slot)
-            if wanted is not None and not isinstance(part, wanted):
+            if part is not None and wanted is not None and not isinstance(part, wanted):
                 raise TypeError(f"{type(self).__name__}.{slot} must be a {wanted.__name__}, "
                                 f"got {type(part).__name__}")
-        self.components = dict(components)
+        self.components = {slot: part for slot, part in components.items() if part is not None}
 
     # -- connection interface (protocol classes override what they support) --
 
@@ -148,7 +150,7 @@ class Instrument:
         ``query``, ``write``) is left out."""
         out: dict[str, dict[str, Any]] = {}
         for name, _ in inspect.getmembers(type(self), inspect.isfunction):
-            if name.startswith("_") or name in _FRAMEWORK:
+            if name.startswith("_") or name in _FRAMEWORK or rules.is_local(self, name):
                 continue
             fn = getattr(self, name)
             try:

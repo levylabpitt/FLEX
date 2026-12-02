@@ -49,6 +49,18 @@ def write(fn: Callable) -> Callable:
     return fn
 
 
+def local(fn: Callable) -> Callable:
+    """Mark a public method as not an operation: it is for code that holds the
+    instrument object (an app attaching hardware it opened itself, say) and a
+    station never offers it to clients."""
+    setattr(fn, _ACCESS, "local")
+    return fn
+
+
+def is_local(owner: Any, method: str) -> bool:
+    return getattr(getattr(owner, method, None), _ACCESS, None) == "local"
+
+
 def is_read(owner: Any, method: str) -> bool:
     """Whether ``owner.method`` leaves the instrument unchanged.
 

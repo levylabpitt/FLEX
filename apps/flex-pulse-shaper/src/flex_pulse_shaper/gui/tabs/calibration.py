@@ -11,19 +11,40 @@ from pathlib import Path
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QFormLayout, QGroupBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                               QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
+from ... import paths
+from ...dualmask import N_PIXELS, PixelMap, StripeCalibration
 from ...routines.calibration import phase_calibration, polarizer_check, stripe_map, verify
-from ...slm import CAL_DIR
-from ...slm.dualmask import N_PIXELS, PixelMap, StripeCalibration
-from ..system import DATA_DIR, System, session_dir
 from .. import theme
-from ..widgets import (PEN, TRACE_COLORS, add_legend, combo, dspin, ispin, make_plot, muted, plots_and_controls,
-                       primary, side_panel, stripe_plot, warn_label)
+from ..system import System, session_dir
+from ..widgets import (
+    PEN,
+    TRACE_COLORS,
+    add_legend,
+    combo,
+    dspin,
+    ispin,
+    make_plot,
+    muted,
+    plots_and_controls,
+    primary,
+    side_panel,
+    stripe_plot,
+    warn_label,
+)
 
-log = logging.getLogger("pulseshaping")
-HISTORY = CAL_DIR / "history"
+log = logging.getLogger("flex_pulse_shaper")
 
 
 def _plot(title, xlabel, ylabel):
@@ -37,8 +58,10 @@ class CalibrationTab(QWidget):
         self.pending_map = None
         self.pending_phase = None
         self._map_rows: list = []
-        # simulator calibrations never go into the (committed) calibration/ folder
-        self.history = DATA_DIR / "sim_calibration" if system.sim else HISTORY
+        # simulator calibrations never go into the lab's calibration folder
+        self.history = paths.history_dir(sim=system.sim)
+        # the calibrations loaded at start-up: the lab's folder, or the shipped ones when simulating
+        self.active = paths.defaults_dir() if system.sim else paths.calibration_dir()
 
         # -- plots
         self.plots = QTabWidget()
@@ -317,7 +340,7 @@ class CalibrationTab(QWidget):
         path = self.history / f"pixelmap_{stamp}.json"
         r["pixelmap"].save(path, **meta)
         if not self.sys.sim:
-            shutil.copy(path, CAL_DIR / "pixelmap.json")
+            shutil.copy(path, paths.calibration_dir() / "pixelmap.json")
         self.sys.set_pixelmap(r["pixelmap"], path)
         self.map_accept.setEnabled(False)
         log.info("Stripe map accepted: %s%s", path.name, "" if self.sys.sim else " (now default)")
@@ -352,7 +375,7 @@ class CalibrationTab(QWidget):
         self.ph_accept.setEnabled(True)
         stamp = datetime.now().strftime("%H%M%S")
         np.savez(session_dir() / f"phasecal_raw_{stamp}.npz", wl=res.wl,
-                 **{f"{m}_{k}": v for m in "AB" for k, v in zip(("levels", "S", "R", "Rmean"), res.raw[m])})
+                 **{f"{m}_{k}": v for m in "AB" for k, v in zip(("levels", "S", "R", "Rmean"), res.raw[m], strict=True)})
         log.info("Phase calibration finished: %s", "; ".join(lines[:2]))
 
     def _accept_phase(self) -> None:
@@ -367,7 +390,7 @@ class CalibrationTab(QWidget):
         path = self.history / f"phase_{mode}_{stamp}.npz"
         res.cal.save(path)
         if not self.sys.sim:
-            shutil.copy(path, CAL_DIR / f"phase_{mode}.npz")
+            shutil.copy(path, paths.calibration_dir() / f"phase_{mode}.npz")
         self.sys.set_calibration(res.cal, path)
         self.ph_accept.setEnabled(False)
         log.info("Phase calibration accepted: %s%s", path.name, "" if self.sys.sim else " (now default)")
@@ -393,7 +416,7 @@ class CalibrationTab(QWidget):
     def refresh_library(self) -> None:
         self.lib.clear()
         files = []
-        for folder in (CAL_DIR, self.history):
+        for folder in (self.active, self.history):
             if folder.exists():
                 files += sorted(folder.glob("phase_*.npz"), reverse=True) + sorted(folder.glob("pixelmap*.json"),
                                                                                    reverse=True)
@@ -408,7 +431,7 @@ class CalibrationTab(QWidget):
             self.lib.addItem(item)
 
     def _describe(self, p: Path) -> str:
-        where = "default" if p.parent == CAL_DIR else "history"
+        where = "default" if p.parent == self.active else "history"
         try:
             if p.suffix == ".npz":
                 meta = np.load(p, allow_pickle=True)["meta"].item()
@@ -437,16 +460,16 @@ class CalibrationTab(QWidget):
 
     def _make_default(self) -> None:
         p = self._selected()
-        if p is None or p.parent == CAL_DIR:
+        if p is None or p.parent == self.active:
             return
-        if self.sys.sim or p.parent != HISTORY:
+        if self.sys.sim or p.parent != paths.history_dir():
             log.warning("Only real (non-simulated) calibrations can become the default")
             return
         if p.suffix == ".npz":
             meta = np.load(p, allow_pickle=True)["meta"].item()
-            dest = CAL_DIR / f"phase_{meta.get('mode', 'LO')}.npz"
+            dest = paths.calibration_dir() / f"phase_{meta.get('mode', 'LO')}.npz"
         else:
-            dest = CAL_DIR / "pixelmap.json"
+            dest = paths.calibration_dir() / "pixelmap.json"
         shutil.copy(p, dest)
         log.info("%s copied to %s (loads at start-up)", p.name, dest.name)
         self.refresh_library()

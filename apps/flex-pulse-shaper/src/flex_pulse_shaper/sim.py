@@ -9,8 +9,8 @@ The "true" mask retardances are the factory curves scaled by s(lambda) (slightly
 different from pure 1/lambda, like the real device), so a calibration run against the
 simulator has something non-trivial to recover.
 
-Interfaces mirror :class:`~pulseshaping.spectrometer.ASEQSpectrometer` and
-:class:`~pulseshaping.slm.JenoptikSLM` (the methods the GUI and routines use).
+Interfaces mirror :class:`~flex_pulse_shaper.spectrometer.ASEQSpectrometer` and
+:class:`~flex_pulse_shaper.slm.JenoptikSLM` (the methods the GUI and routines use).
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import time
 
 import numpy as np
 
-from .slm.dualmask import MAX_LEVEL, N_PIXELS, PhaseCalibration
+from .dualmask import MAX_LEVEL, N_PIXELS, PhaseCalibration
 
 # "True" optics of the simulated rig (close to the measured lab values)
 TRUE_PIXELMAP = (1011.0, -0.738, 0.0)  # wl = c0 + c1 * stripe
@@ -33,9 +33,10 @@ ACTIVE = slice(32, 3685)
 
 def true_stripe_wl() -> np.ndarray:
     """The lab's measured stripe map (if present) shifted by 0.5 nm, else a linear default."""
-    from .slm import CAL_DIR
-    from .slm.dualmask import PixelMap
-    path = CAL_DIR / "pixelmap.json"
+    from .dualmask import PixelMap
+    from .paths import default_pixelmap
+
+    path = default_pixelmap()
     if path.exists():
         return PixelMap.load(path).wavelength() + 0.5
     return np.polynomial.polynomial.polyval(np.arange(N_PIXELS), TRUE_PIXELMAP)

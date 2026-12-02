@@ -2,8 +2,8 @@
 
 :func:`shape_spectrum` makes the output spectrum (binned per SLM stripe) proportional
 to a target profile across the band the input light covers, keeping the phase flat.
-It is a thin wrapper around :func:`pulseshaping.shapes.design` and
-:func:`pulseshaping.routines.shaping.run_shape` (the same code the GUI uses).
+It is a thin wrapper around :func:`flex_pulse_shaper.shapes.design` and
+:func:`flex_pulse_shaper.routines.shaping.run_shape` (the same code the GUI uses).
 :func:`plot_result` draws input vs shaped spectra, the SLM mask/levels and the
 flat-phase temporal intensity. Used by ``scripts/*_shape_demo.py``.
 """
@@ -17,10 +17,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from .analysis import temporal_intensity
+from .dualmask import N_PIXELS
 from .rig import Context, open_rig
 from .routines.shaping import run_shape
 from .shapes import ShapeSpec, design
-from .slm import N_PIXELS
 
 
 @dataclass

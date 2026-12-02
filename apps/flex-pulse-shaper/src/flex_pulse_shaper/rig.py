@@ -4,6 +4,10 @@
 calibration, and provides the operations every routine needs: averaged spectra with
 LC settling, per-stripe binning, tracked SLM state and HIGH/4095 references.
 
+The instruments are anything with the methods of :class:`Spectrometer` and
+:class:`SLM`: FLEX's drivers for the real ones (``flex_drivers.aseq``,
+``flex_drivers.jenoptik``), or the simulator's (:mod:`flex_pulse_shaper.sim`).
+
 :class:`Context` carries progress reporting and cancellation for long routines; the GUI
 passes one that emits Qt signals, scripts can use the default (prints progress).
 """
@@ -13,16 +17,55 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 
-from .slm.dualmask import N_PIXELS, PixelMap, StripeCalibration, shape_to_levels
+from . import paths
+from .dualmask import N_PIXELS, PixelMap, StripeCalibration, shape_to_levels
 
 SETTLE_S = 0.3  # LC response margin after changing the SLM
 
 
 class Cancelled(Exception):
     pass
+
+
+@runtime_checkable
+class Spectrometer(Protocol):
+    """What the shaper needs from a spectrometer."""
+
+    exposure_ms: float
+
+    @property
+    def wavelength(self) -> np.ndarray: ...
+    def get_spectrum(self) -> tuple[np.ndarray, np.ndarray]: ...
+    def get_raw_frame(self) -> np.ndarray: ...
+    def close(self) -> None: ...
+
+
+@runtime_checkable
+class SLM(Protocol):
+    """What the shaper needs from a dual-mask SLM."""
+
+    guid: str
+
+    def init(self) -> None: ...
+    def set_levels(self, levels_a, levels_b) -> None: ...
+    def set_high_voltage(self, display: str, high: bool = True) -> None: ...
+    def is_high_voltage(self, display: str) -> bool: ...
+    def temperature(self, sensor: str = "A") -> float: ...
+    def version(self) -> dict: ...
+    def close(self) -> None: ...
+
+
+def load_calibration(folder: Path | None = None) -> tuple[PixelMap | None, StripeCalibration | None]:
+    """The active stripe map and phase calibration, if there are any."""
+    folder = folder or paths.calibration_dir()
+    pm, cal = folder / paths.PIXELMAP, folder / paths.phase_file("LO")
+    return (PixelMap.load(pm) if pm.exists() else None,
+            StripeCalibration.load(cal) if cal.exists() else None)
 
 
 def stripe_bins(wl: np.ndarray, pixelmap: PixelMap) -> list[np.ndarray]:
@@ -132,6 +175,13 @@ class Rig:
         self.set_levels(la, lb)
         return la, lb
 
+    def set_pixelmap(self, pixelmap: PixelMap, path: Path | None = None) -> None:
+        self.pixelmap = pixelmap
+        self._bins_key = None
+
+    def set_calibration(self, cal: StripeCalibration, path: Path | None = None) -> None:
+        self.cal = cal
+
     def reference_hi(self, avg: int = 3) -> np.ndarray:
         """Spectrum with both masks HIGH/4095 (nearly inactive, T ~ 1); restores the modes after."""
         prev = dict(self.high)
@@ -142,6 +192,28 @@ class Rig:
         for m in "AB":
             self.set_mode(m, prev[m])
         return s
+
+
+def connect_spectrometer(sim_world=None, exposure_ms: float = 1.5):
+    """The real spectrometer, or the simulator's when given its ``sim_world``."""
+    if sim_world is not None:
+        from .sim import SimSpectrometer
+
+        return SimSpectrometer(sim_world, exposure_ms=exposure_ms)
+    from flex_drivers.aseq import ASEQSpectrometer
+
+    return ASEQSpectrometer("spectrometer", exposure_ms=exposure_ms)
+
+
+def connect_slm(sim_world=None, initialize: bool = True, guid: str = ""):
+    """The real SLM, or the simulator's when given its ``sim_world``."""
+    if sim_world is not None:
+        from .sim import SimSLM
+
+        return SimSLM(sim_world, initialize=initialize)
+    from flex_drivers.jenoptik import JenoptikSLM
+
+    return JenoptikSLM("slm", guid=guid, initialize=initialize)
 
 
 class open_rig:
@@ -158,26 +230,20 @@ class open_rig:
         self.rig = None
 
     def __enter__(self) -> Rig:
-        from .slm import CAL_DIR
+        world = None
         if self.sim:
-            from .sim import SimSLM, SimSpectrometer, SimWorld
+            from .sim import SimWorld
+
             world = SimWorld()
-            spec, slm = SimSpectrometer(world, exposure_ms=self.exposure_ms), SimSLM(world)
-        else:
-            from .slm import JenoptikSLM
-            from .spectrometer import ASEQSpectrometer
-            spec = ASEQSpectrometer(exposure_ms=self.exposure_ms)
-            try:
-                slm = JenoptikSLM()
-            except Exception:
-                spec.close()
-                raise
+        spec = connect_spectrometer(world, self.exposure_ms)
+        try:
+            slm = connect_slm(world)
+        except Exception:
+            spec.close()
+            raise
         pm = cal = None
-        if self.load:
-            if (CAL_DIR / "pixelmap.json").exists():
-                pm = PixelMap.load(CAL_DIR / "pixelmap.json")
-            if (CAL_DIR / "phase_LO.npz").exists():
-                cal = StripeCalibration.load(CAL_DIR / "phase_LO.npz")
+        if self.load:  # the simulator uses the shipped calibration and never the lab's folder
+            pm, cal = load_calibration(paths.defaults_dir() if self.sim else None)
         self.rig = Rig(spec, slm, pm, cal)
         return self.rig
 

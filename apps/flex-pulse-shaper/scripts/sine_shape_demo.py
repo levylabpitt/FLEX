@@ -8,15 +8,16 @@ Target spectral intensity across the band: (1 + depth * cos(2 pi * periods * x))
 with x linear in optical FREQUENCY (0..1 across the band), flat phase. A spectrum
 modulated with frequency period dnu corresponds in time to the main pulse plus
 satellite pulses at +-1/dnu (shown in the flat-phase time panel).
-See pulseshaping/amplitude.py. Saves to data/sine_shape/<timestamp>/.
+See flex_pulse_shaper/amplitude.py. Saves to data/sine_shape/<timestamp>/.
 """
 
 import argparse
 from datetime import datetime
-from pathlib import Path
 
 import matplotlib
 import numpy as np
+
+from flex_pulse_shaper import paths
 
 C_NM_FS = 299.792458
 
@@ -37,7 +38,7 @@ def main():
         matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    from pulseshaping.amplitude import plot_result, shape_spectrum
+    from flex_pulse_shaper.amplitude import plot_result, shape_spectrum
 
     info = {}
 
@@ -47,7 +48,7 @@ def main():
         info["dnu_THz"] = 1e3 * (nu.max() - nu.min()) / args.periods
         return (1 + args.depth * np.cos(2 * np.pi * args.periods * x + args.phase)) / (1 + args.depth)
 
-    out = Path(__file__).resolve().parents[1] / "data" / "sine_shape" / datetime.now().strftime("%Y%m%d_%H%M%S")
+    out = paths.data_dir() / "sine_shape" / datetime.now().strftime("%Y%m%d_%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
     r = shape_spectrum(target, exposure_ms=args.exposure, avg=args.avg, iters=args.iters,
                        leave_on=not args.no_show, sim=args.sim)

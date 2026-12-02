@@ -10,6 +10,7 @@ dependencies = [
     "flex-nextcloud",
     "flex-asana",
     "flex-mcp",
+    "flex-pulse-shaper",
 ]
 
 [dependency-groups]
@@ -32,7 +33,7 @@ docs = [
 package = false
 
 [tool.uv.workspace]
-members = ["packages/*"]
+members = ["packages/*", "apps/*"]
 
 [tool.uv.sources]
 flex = { workspace = true }
@@ -42,6 +43,7 @@ flex-drivers = { workspace = true }
 flex-nextcloud = { workspace = true }
 flex-asana = { workspace = true }
 flex-mcp = { workspace = true }
+flex-pulse-shaper = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -62,8 +64,9 @@ known-first-party = [
     "flex_nextcloud",
     "flex_asana",
     "flex_mcp",
+    "flex_pulse_shaper",
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["packages"]
+testpaths = ["packages", "apps"]
 addopts = "-q"

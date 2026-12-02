@@ -1,0 +1,191 @@
+"""The pulse shaper as a FLEX instrument, on the simulator: alone, in a station, and as the app sees it."""
+
+import time
+
+import numpy as np
+import pytest
+
+from flex.client import connect
+from flex.config import FlexConfig
+from flex.protocols import ZMQInstrumentError
+from flex.server import StationServer
+from flex.station import Station
+from flex_pulse_shaper import paths
+from flex_pulse_shaper.dualmask import N_PIXELS
+from flex_pulse_shaper.instrument import PulseShaper
+from flex_pulse_shaper.station import StationRig
+
+
+@pytest.fixture(autouse=True)
+def isolated_data(tmp_path, monkeypatch):
+    """Every test gets its own FLEX data folder, so the lab's calibrations are never touched."""
+    config = tmp_path / "flex.toml"
+    config.write_text("[data]\n" + f'root = "{tmp_path.as_posix()}"\n', encoding="utf-8")
+    monkeypatch.setenv("FLEX_CONFIG", str(config))
+    paths.root.cache_clear()
+    paths.calibration_dir.cache_clear()
+    yield
+    paths.root.cache_clear()
+    paths.calibration_dir.cache_clear()
+
+
+@pytest.fixture
+def shaper():
+    s = PulseShaper.simulated("shaper")
+    yield s
+    s.close()
+
+
+def test_the_simulated_shaper_is_complete(shaper):
+    assert shaper.sim and set(shaper.components) == {"slm", "spectrometer"}
+    assert shaper.rig.pixelmap is not None and shaper.rig.cal is not None  # the shipped calibration
+    wl, counts = np.asarray(shaper.wavelength()), np.asarray(shaper.spectrum(avg=2))
+    assert wl.shape == counts.shape and counts.max() > 1000
+    state = shaper.state()
+    assert state["sim"] and len(state["levels_a"]) == N_PIXELS and len(state["temperatures"]) == 2
+
+
+def test_operations_are_declared_with_their_limits(shaper):
+    ops = shaper.methods()
+    assert ops["spectrum"]["read"] and ops["state"]["read"] and ops["wavelength"]["read"]
+    assert not ops["reference_hi"]["read"]  # it changes the SLM, even if briefly
+    assert not ops["apply_phase"]["read"] and not ops["set_levels"]["read"]
+    assert ops["set_mode"]["limits"] == {"mask": {"one_of": ["A", "B"]}}
+    assert {"rig", "components"}.isdisjoint(ops)
+
+
+def test_levels_are_checked_before_the_slm_is_touched(shaper):
+    for bad in (5000, -1, [1] * 10, float("nan")):
+        with pytest.raises(ValueError):
+            shaper.set_levels(bad, 0)
+    assert not shaper.rig.levels_a.any()
+    shaper.set_levels(4095, list(range(N_PIXELS)))
+    assert shaper.rig.levels_a[0] == 4095 and shaper.rig.levels_b[639] == 639
+
+
+def test_apply_phase_shapes_the_spectrum_and_refuses_what_the_slm_cannot_show(shaper):
+    out = shaper.apply_phase(gdd=500)
+    assert out["max_phase_step"] > 0 and shaper.rig.levels_a.any()
+    with pytest.raises(ValueError, match="more than pi"):
+        shaper.apply_phase(gdd=5e6)
+
+
+def test_shape_specs_without_formulas_only(shaper):
+    out = shaper.apply_shape_spec({"band": [760, 860], "preset": "Gaussian", "params": {},
+                                   "phase": {"gdd": 200}})
+    assert isinstance(out["warnings"], list)
+    with pytest.raises(ValueError, match="formulas"):
+        shaper.apply_shape_spec({"band": [760, 860], "preset": "Flat", "phase": {"formula": "__import__('os')"}})
+
+
+def test_calibrations_load_only_from_the_library(shaper, tmp_path):
+    outside = tmp_path / "phase_LO.npz"
+    outside.write_bytes((paths.defaults_dir() / "phase_LO.npz").read_bytes())
+    with pytest.raises(PermissionError, match="only loaded from the calibration library"):
+        shaper.load_calibration(phase=str(outside))
+    files = shaper.load_calibration(pixelmap=str(paths.defaults_dir() / "pixelmap.json"))
+    assert files["pixelmap"].endswith("pixelmap.json")
+
+
+def test_safe_state_turns_the_slm_off(shaper):
+    shaper.set_mode("A", True)
+    shaper.set_levels(3000, 3000)
+    shaper.safe()
+    assert not shaper.rig.levels_a.any() and shaper.rig.high == {"A": False, "B": False}
+
+
+def test_the_lab_calibration_folder_is_seeded_once_and_then_left_alone():
+    folder = paths.calibration_dir()
+    assert (folder / "pixelmap.json").exists() and (folder / "phase_LO.npz").exists()
+    (folder / "pixelmap.json").write_text('{"coeffs": [900.0, -0.5]}', encoding="utf-8")
+    paths.calibration_dir.cache_clear()
+    assert "900.0" in (paths.calibration_dir() / "pixelmap.json").read_text(encoding="utf-8")
+
+
+# -- in a station ----------------------------------------------------------------------
+
+
+SIM_CONFIG = {"instruments": {"shaper": {"driver": "pulse_shaper", "simulate": True}}}
+
+
+@pytest.fixture
+def served():
+    station = Station.load(FlexConfig.model_validate(SIM_CONFIG))
+    server = StationServer(station)
+    server.start()
+    remote = connect(f"tcp://127.0.0.1:{server.port}", timeout=10.0)
+    yield station, server, remote
+    remote.close()
+    server.stop()
+    station.close()
+
+
+def test_found_by_name_and_built_as_a_simulation(served):
+    station, _, remote = served
+    assert station.failed == {} and isinstance(station.shaper, PulseShaper) and station.shaper.sim
+    assert remote.describe()["instruments"]["shaper"]["uses"] == {"slm": None, "spectrometer": None}
+
+
+def test_the_app_works_through_the_station(served):
+    """StationRig is what the desktop app uses when FLEX runs the shaper."""
+    station, _, remote = served
+    rig = StationRig(remote.shaper)
+    assert rig.pixelmap is not None and rig.cal is not None
+    s = rig.spectrum(2, settle=False)
+    assert s.shape == rig.wavelength.shape and rig.per_stripe(s).shape == (N_PIXELS,)
+
+    la, lb = rig.apply_shape(np.full(N_PIXELS, 0.8), np.zeros(N_PIXELS))
+    assert (la == station.shaper.rig.levels_a).all()  # the station's shaper really did it
+    rig.set_mode("B", True)
+    assert station.shaper.rig.high["B"] is True
+    rig.dark = s
+    assert station.shaper.rig.dark is not None
+    rig.dark = None
+    rig.spec.exposure_ms = 3.0
+    assert station.shaper.rig.spec.exposure_ms == 3.0 and rig.spec.exposure_ms == 3.0
+    assert np.isfinite(rig.slm.temperature("A")) and rig.slm.guid is not None
+    ref = rig.reference_hi(1)
+    assert ref.shape == s.shape and (rig.levels_a == 4095).all()
+
+
+def test_the_routines_run_unchanged_through_the_station(served):
+    from flex_pulse_shaper.rig import Context
+    from flex_pulse_shaper.routines.shaping import run_shape
+    from flex_pulse_shaper.shapes import ShapeSpec, design
+
+    _, _, remote = served
+    rig = StationRig(remote.shaper)
+    d = design(ShapeSpec(band=(760, 860), preset="Gaussian"), rig.pixelmap.wavelength())
+    result = run_shape(rig, Context(on_progress=lambda f, m: None), d, iterations=1, avg=1)
+    assert len(result.rms) == 2 and np.isfinite(result.rms[-1])
+
+
+def test_while_a_run_holds_the_station_the_app_can_watch_but_not_change(served):
+    _, _, remote = served
+    rig = StationRig(remote.shaper)
+    remote._link.call("leaseAcquire", {"holder": "run-7", "token": "t", "ttl": 30})
+    assert rig.spectrum(1).size > 0  # live spectrum goes on
+    with pytest.raises(ZMQInstrumentError, match="in use by run-7"):
+        rig.set_levels(100, 100)
+
+
+def test_a_failed_run_leaves_the_slm_off(served):
+    station, _, remote = served
+    remote.shaper.set_levels([2000] * N_PIXELS, [2000] * N_PIXELS)
+    remote.safe()
+    deadline = time.monotonic() + 5
+    while station.shaper.rig.levels_a.any() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not station.shaper.rig.levels_a.any()
+
+
+def test_real_hardware_config_composes_from_the_two_drivers():
+    """The real configuration: the shaper is built from the station's SLM and spectrometer."""
+    from flex_drivers.aseq import ASEQSpectrometer
+    from flex_drivers.jenoptik import JenoptikSLM
+
+    assert PulseShaper.uses == {"slm": PulseShaper.uses["slm"], "spectrometer": PulseShaper.uses["spectrometer"]}
+    for cls in (JenoptikSLM, ASEQSpectrometer):  # the drivers have everything the shaper needs
+        needed = PulseShaper.uses["slm" if cls is JenoptikSLM else "spectrometer"]
+        members = {m for m in dir(needed) if not m.startswith("_")}
+        assert members <= set(dir(cls)), members - set(dir(cls))

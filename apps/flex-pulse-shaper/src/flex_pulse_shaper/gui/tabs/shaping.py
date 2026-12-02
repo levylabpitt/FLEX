@@ -8,22 +8,44 @@ from datetime import datetime
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-                               QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
+from ... import paths
 from ...analysis import temporal_intensity
+from ...dualmask import N_PIXELS, shape_to_levels
 from ...rig import bin_per_stripe, stripe_bins
 from ...routines.shaping import run_shape
 from ...shapes import PRESETS, SLOPE_WARN, PhaseSpec, ShapeSpec, design, time_window_fs
-from ...slm.dualmask import N_PIXELS, shape_to_levels
-from ..system import DATA_DIR, System, session_dir
 from .. import theme
-from ..widgets import (PEN, add_legend, combo, dspin, ispin, make_plot, muted, plots_and_controls, primary,
-                       side_panel, stripe_plot, warn_label)
+from ..system import System, session_dir
+from ..widgets import (
+    PEN,
+    add_legend,
+    combo,
+    dspin,
+    ispin,
+    make_plot,
+    muted,
+    plots_and_controls,
+    primary,
+    side_panel,
+    stripe_plot,
+    warn_label,
+)
 
-log = logging.getLogger("pulseshaping")
-SHAPES_DIR = DATA_DIR / "shapes"
+log = logging.getLogger("flex_pulse_shaper")
 
 
 class ShapingTab(QWidget):
@@ -438,16 +460,16 @@ class ShapingTab(QWidget):
     # -- save / load -----------------------------------------------------------------------------
 
     def _save(self) -> None:
-        SHAPES_DIR.mkdir(parents=True, exist_ok=True)
-        path, _ = QFileDialog.getSaveFileName(self, "Save shape", str(SHAPES_DIR / "shape.json"), "Shape (*.json)")
+        (paths.data_dir() / "shapes").mkdir(parents=True, exist_ok=True)
+        path, _ = QFileDialog.getSaveFileName(self, "Save shape", str((paths.data_dir() / "shapes") / "shape.json"), "Shape (*.json)")
         if path:
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(self.spec().to_dict(), f, indent=2)
             log.info("Shape saved: %s", path)
 
     def _load(self) -> None:
-        SHAPES_DIR.mkdir(parents=True, exist_ok=True)
-        path, _ = QFileDialog.getOpenFileName(self, "Load shape", str(SHAPES_DIR), "Shape (*.json)")
+        (paths.data_dir() / "shapes").mkdir(parents=True, exist_ok=True)
+        path, _ = QFileDialog.getOpenFileName(self, "Load shape", str(paths.data_dir() / "shapes"), "Shape (*.json)")
         if path:
             with open(path, encoding="utf-8") as f:
                 self.set_spec(ShapeSpec.from_dict(json.load(f)))

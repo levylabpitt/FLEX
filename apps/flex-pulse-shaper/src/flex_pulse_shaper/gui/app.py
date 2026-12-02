@@ -10,15 +10,27 @@ from datetime import datetime
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QTextCharFormat
-from PySide6.QtWidgets import (QApplication, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-                               QPlainTextEdit, QProgressBar, QPushButton, QStatusBar, QTabWidget, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (
+    QApplication,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QStatusBar,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
 from . import theme
 from .system import System, session_dir
 from .widgets import QtLogHandler, StatusChip, StatusRow, muted
 
-log = logging.getLogger("pulseshaping")
+log = logging.getLogger("flex_pulse_shaper")
 WARMUP_MIN = 30
 
 
@@ -88,6 +100,12 @@ class StatusStrip(QWidget):
         self.sim.setStyleSheet(f"background:{theme.SIM}; color:white; font-weight:600; border-radius:3px; padding:1px 4px;")
         self.sim.setVisible(system.sim)
         lay.addWidget(self.sim)
+        self.flex = QLabel(f" FLEX · {system.station_name} ")
+        self.flex.setToolTip("Working through this PC's FLEX station: it holds the SLM and the spectrometer.\n"
+                             "While a run controls the station, changes from here are refused.")
+        self.flex.setStyleSheet(f"background:{theme.ACCENT}; color:white; font-weight:600; border-radius:3px; padding:1px 4px;")
+        self.flex.setVisible(system.station_name is not None)
+        lay.addWidget(self.flex)
         self.chips = {k: StatusChip(n) for k, n in (("spec", "Spectrometer"), ("slm", "SLM"), ("cal", "Calibration"))}
         for c in self.chips.values():
             c.clicked.connect(on_click)
@@ -218,9 +236,10 @@ class JobBar(QWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, sim: bool):
+    def __init__(self, sim: bool, station: tuple | None = None):
         super().__init__()
-        self.setWindowTitle("Pulse shaper" + (" (simulated)" if sim else ""))
+        where = f" · FLEX station {station[0].name}" if station else ""
+        self.setWindowTitle("Pulse shaper" + (" (simulated)" if sim else "") + where)
         self.resize(1500, 920)
 
         self.log_panel = LogPanel()
@@ -230,7 +249,7 @@ class MainWindow(QMainWindow):
         log.addHandler(fh)
         log.setLevel(logging.INFO)
 
-        self.sys = System(sim=sim)
+        self.sys = System(sim=sim, station=station)
 
         from .tabs.spectrum import SpectrumTab
         self.tabs = QTabWidget()
@@ -260,7 +279,8 @@ class MainWindow(QMainWindow):
         quit_act.triggered.connect(self.close)
         self.addAction(quit_act)
 
-        log.info("Pulse shaper GUI started%s; data -> %s", " (SIMULATED instruments)" if sim else "", session_dir())
+        log.info("Pulse shaper GUI started%s%s; data -> %s", " (SIMULATED instruments)" if sim else "",
+                 f" through FLEX station '{station[0].name}'" if station else "", session_dir())
         QTimer.singleShot(100, self._autoconnect)
         self._clock = QTimer(self)
         self._clock.timeout.connect(self.refresh_status)  # warm-up minutes
@@ -273,7 +293,7 @@ class MainWindow(QMainWindow):
     def _add_optional_tabs(self) -> None:
         for modname, cls, title in (("slm", "SLMTab", "SLM"), ("calibration", "CalibrationTab", "Calibration"),
                                     ("shaping", "ShapingTab", "Shaping")):
-            full = f"pulseshaping.gui.tabs.{modname}"
+            full = f"flex_pulse_shaper.gui.tabs.{modname}"
             try:
                 mod = __import__(full, fromlist=[cls])
             except ModuleNotFoundError as e:
@@ -309,14 +329,44 @@ class MainWindow(QMainWindow):
         ev.accept()
 
 
+def choose_mode(args) -> tuple[bool, tuple | None, str]:
+    """(simulated, station, refusal). The station is used whenever FLEX runs this pulse
+    shaper: two programs must never hold the SLM at once."""
+    if args.sim:
+        return True, None, ""
+    from ..station import find_station_shaper
+
+    try:
+        found = find_station_shaper(args.station)
+    except Exception as e:  # a station that does not answer properly
+        return False, None, f"Could not reach the FLEX station: {e}"
+    if found is None:
+        if args.station:
+            return False, None, f"No pulse shaper on the FLEX station at {args.station}."
+        return False, None, ""
+    if args.standalone:
+        found[0].close()
+        return False, None, ("FLEX is running this pulse shaper, so the instruments are taken. "
+                             "Start the app without --standalone to work through FLEX, or quit FLEX first.")
+    station, name = found
+    return bool(station.instruments[name].state()["sim"]), found, ""
+
+
 def main(argv=None) -> None:
-    ap = argparse.ArgumentParser(description="Pulse shaper GUI")
-    ap.add_argument("--sim", action="store_true", help="use simulated instruments")
+    ap = argparse.ArgumentParser(description="Pulse shaper: works through FLEX when FLEX runs it, "
+                                             "otherwise opens the instruments itself")
+    ap.add_argument("--sim", action="store_true", help="simulated instruments, on their own")
+    ap.add_argument("--standalone", action="store_true", help="open the instruments directly, never through FLEX")
+    ap.add_argument("--station", default="", help="a FLEX station on another PC, e.g. tcp://pc:29500")
     args = ap.parse_args(argv)
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("Pulse shaper")
     theme.apply(app)
-    win = MainWindow(sim=args.sim)
+    sim, station, refusal = choose_mode(args)
+    if refusal:
+        QMessageBox.critical(None, "Pulse shaper", refusal)
+        sys.exit(1)
+    win = MainWindow(sim=sim, station=station)
     win.show()
     sys.exit(app.exec())
 

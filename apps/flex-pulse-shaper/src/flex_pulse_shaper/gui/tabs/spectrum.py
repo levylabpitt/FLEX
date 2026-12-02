@@ -10,16 +10,38 @@ from datetime import datetime
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
-                               QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFormLayout,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ...analysis import C_NM_FS, spectrum_stats
-from ..system import System, session_dir
 from .. import theme
-from ..widgets import (PEN, TRACE_COLORS, add_legend, combo, dspin, ispin, muted, plots_and_controls,
-                       primary, side_panel, stripe_plot)
+from ..system import System, session_dir
+from ..widgets import (
+    PEN,
+    TRACE_COLORS,
+    add_legend,
+    combo,
+    dspin,
+    ispin,
+    muted,
+    plots_and_controls,
+    primary,
+    side_panel,
+    stripe_plot,
+)
 
-log = logging.getLogger("pulseshaping")
+log = logging.getLogger("flex_pulse_shaper")
 
 SAT_COUNTS = 60000  # dark-subtracted counts close to the 16-bit ceiling
 

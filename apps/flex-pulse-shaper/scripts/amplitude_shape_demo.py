@@ -6,21 +6,24 @@
 
 The output spectrum (per SLM stripe) is made proportional to the profile below across
 the band covered by the input (short -> long wavelength), with flat phase. See
-pulseshaping/amplitude.py. Saves to data/amplitude_shape/<timestamp>/.
+flex_pulse_shaper/amplitude.py. Saves to data/amplitude_shape/<timestamp>/.
 """
 
 import argparse
 from datetime import datetime
-from pathlib import Path
 
 import matplotlib
 import numpy as np
+
+from flex_pulse_shaper import paths
 
 
 def target_profile(wl: np.ndarray) -> np.ndarray:
     x = (wl - wl.min()) / (wl.max() - wl.min())  # 0 = short-wavelength edge
     t = np.zeros_like(x)
-    seg = lambda a, b: (x >= a) & (x < b)
+    def seg(a, b):
+        return (x >= a) & (x < b)
+
     t[seg(0.00, 0.22)] = x[seg(0.00, 0.22)] / 0.22                     # ramp up
     g = seg(0.30, 0.62)                                                 # (0.22-0.30 zero)
     t[g] = np.exp(-0.5 * ((x[g] - 0.46) / 0.05) ** 2)                  # Gaussian
@@ -41,9 +44,9 @@ def main():
         matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    from pulseshaping.amplitude import plot_result, shape_spectrum
+    from flex_pulse_shaper.amplitude import plot_result, shape_spectrum
 
-    out = Path(__file__).resolve().parents[1] / "data" / "amplitude_shape" / datetime.now().strftime("%Y%m%d_%H%M%S")
+    out = paths.data_dir() / "amplitude_shape" / datetime.now().strftime("%Y%m%d_%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
     r = shape_spectrum(target_profile, exposure_ms=args.exposure, avg=args.avg, iters=args.iters,
                        leave_on=not args.no_show, sim=args.sim)

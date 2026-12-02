@@ -7,13 +7,12 @@
 
 --accept saves the new map to calibration/history/ and makes it the default
 (calibration/pixelmap.json). Data + plots go to data/system_test/<timestamp>/.
-Same routines as the GUI's Calibration tab (pulseshaping/routines/calibration.py).
+Same routines as the GUI's Calibration tab (flex_pulse_shaper/routines/calibration.py).
 """
 
 import argparse
 import shutil
 from datetime import datetime
-from pathlib import Path
 
 import matplotlib
 
@@ -21,9 +20,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from pulseshaping.rig import Context, open_rig
-from pulseshaping.routines.calibration import polarizer_check, stripe_map
-from pulseshaping.slm import CAL_DIR, N_PIXELS
+from flex_pulse_shaper import paths
+from flex_pulse_shaper.dualmask import N_PIXELS
+from flex_pulse_shaper.rig import Context, open_rig
+from flex_pulse_shaper.routines.calibration import polarizer_check, stripe_map
 
 
 def main() -> None:
@@ -35,7 +35,7 @@ def main() -> None:
     ap.add_argument("--sim", action="store_true", help="simulated instruments")
     args = ap.parse_args()
 
-    out = Path(__file__).resolve().parents[1] / "data" / "system_test" / datetime.now().strftime("%Y%m%d_%H%M%S")
+    out = paths.data_dir() / "system_test" / datetime.now().strftime("%Y%m%d_%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
     ctx = Context()
 
@@ -59,12 +59,12 @@ def main() -> None:
         if args.sim:
             print("--accept ignored in simulation")
         else:
-            hist = CAL_DIR / "history"
+            hist = paths.history_dir()
             hist.mkdir(parents=True, exist_ok=True)
             stamp = out.name
             pm.save(hist / f"pixelmap_{stamp}.json", date=stamp, rms_nm=m["rms_nm"],
                     stripes_measured=[float(m["centres"].min()), float(m["centres"].max())])
-            shutil.copy(hist / f"pixelmap_{stamp}.json", CAL_DIR / "pixelmap.json")
+            shutil.copy(hist / f"pixelmap_{stamp}.json", paths.calibration_dir() / "pixelmap.json")
             print(f"New default map: calibration/pixelmap.json (copy in history/pixelmap_{stamp}.json)")
 
     fig, ax = plt.subplots(1, 2, figsize=(13, 4.5))

@@ -1,7 +1,7 @@
 """Calibration routines: polarizer/extinction check, stripe map, per-stripe phase calibration, verification.
 
-All take a :class:`~pulseshaping.rig.Rig` (real or simulated instruments) and a
-:class:`~pulseshaping.rig.Context`, and assume parallel polarizers.
+All take a :class:`~flex_pulse_shaper.rig.Rig` (real or simulated instruments) and a
+:class:`~flex_pulse_shaper.rig.Context`, and assume parallel polarizers.
 Live partial results go out through ``ctx.data`` (names documented per routine).
 """
 
@@ -11,8 +11,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..dualmask import N_PIXELS, PhaseCalibration, PixelMap, StripeCalibration
 from ..rig import Context, Rig
-from ..slm.dualmask import N_PIXELS, PhaseCalibration, PixelMap, StripeCalibration
 
 REF_EVERY = 10  # phase sweep: fresh reference every N levels (the source drifts)
 
@@ -180,7 +180,7 @@ def phase_calibration(rig: Rig, ctx: Context, mode: str = "LO", step: float = 0.
         levels = sweep_levels(fcurve[mask], step)
         rig.set_mode(other, True)
 
-        def reference():
+        def reference(mask=mask):
             rig.set_mode(mask, True)
             rig.set_levels(4095, 4095)
             s = rig.spectrum(avg, settle=True)

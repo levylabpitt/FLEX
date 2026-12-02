@@ -7,15 +7,35 @@ import logging
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
-                               QSlider, QSplitter, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (
+    QFormLayout,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSlider,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
 
-from ...slm.dualmask import MAX_LEVEL, N_PIXELS, masks_to_field
-from ..system import System
+from ...dualmask import MAX_LEVEL, N_PIXELS, masks_to_field
 from .. import theme
-from ..widgets import PEN, combo, ispin, make_plot, muted, note_item, plots_and_controls, side_panel, stripe_plot
+from ..system import System
+from ..widgets import (
+    PEN,
+    combo,
+    ispin,
+    make_plot,
+    muted,
+    note_item,
+    plots_and_controls,
+    side_panel,
+    stripe_plot,
+)
 
-log = logging.getLogger("pulseshaping")
+log = logging.getLogger("flex_pulse_shaper")
 
 
 class SLMTab(QWidget):

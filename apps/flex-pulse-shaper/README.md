@@ -1,81 +1,199 @@
-# pulseshaping
+# flex-pulse-shaper
 
-4f pulse shaper control:
+Control of the lab's 4f pulse shaper:
 
     input -> polarizer -> grating -> OAPM -> SLM (Jenoptik SLM-S640d) -> OAPM -> grating -> polarizer -> ASEQ spectrometer
 
 Polarizers parallel (both horizontal); the SLM's two masks sit at ±45°.
 
-## GUI
+The package is a desktop app that works on its own, and a FLEX instrument. When
+FLEX runs the shaper, the app works through the FLEX station instead of opening
+the instruments itself, so runs, the FLEX dashboard and AI agents use the same
+shaper the app shows.
+
+## Install
+
+From the FLEX checkout (`%LOCALAPPDATA%\flex\src` on a lab PC):
+
+```powershell
+pip install -e apps/flex-pulse-shaper
+```
+
+```powershell
+flex shortcuts --app pulse-shaper
+```
+
+The SLM's vendor library is 32-bit only, so the SLM driver runs it in a 32-bit
+helper process. That needs a 32-bit Python, once:
+
+```powershell
+uv python install cpython-3.12-windows-x86
+```
+
+The SLM uses libusb-win32: run the vendor CD's `Setup.exe` as administrator
+once, or install the libusb-win32 driver for the device with Zadig. Device
+Manager should then show "Jenoptik SLM-S".
+
+## The app
+
+Double-click **Pulse shaper**, or:
 
 ```
-uv run pulseshaping-gui          # real instruments
-uv run pulseshaping-gui --sim    # simulated spectrometer + SLM (no hardware needed)
+flex-pulse-shaper                  # through FLEX if FLEX runs the shaper, otherwise on its own
+flex-pulse-shaper --sim            # simulated instruments, no hardware
+flex-pulse-shaper --station tcp://pc:29500   # the shaper of a FLEX station on another PC
 ```
 
-- **Status strip** (tab-bar corner): spectrometer, SLM (temperature, voltage modes, 30 min warm-up) and active
-  calibration (amber when the SLM temperature moved > 1 °C since calibrating); click it for the
-  **Status & Log** tab (details, connect/disconnect, full log). Running jobs show in the bottom bar with Cancel.
-- Dark theme throughout (`gui/theme.py`); plot/control splitters are draggable.
-- **Spectrum**: live view, exposure/auto-exposure, background and reference capture, transmission view,
-  nm/THz axis with SLM stripe numbers on top, FWHM/1/e²/FWTM/transform-limit readout, frozen traces, save.
-- **SLM**: drive levels and predicted |E|²/phase, whole mask, single stripe, moving block for alignment,
-  voltage modes, init.
-- **Calibration**: 1 checks (equal-level and extinction) · 2 stripe map · 3 per-stripe phase calibration
-  (threshold sets the wavelength coverage) · 4 verify · library of calibrations (activate / make default).
-- **Shaping**: band, amplitude presets (Gaussian, super-Gaussian, sine, notch, ramp, demo shape, formula)
-  as a transmission mask or as an output-spectrum target, phase (GDD/TOD/FOD, sine phase, formula) with a
-  stripe-slope check, preview (spectrum, phase, time, SLM levels), Apply or closed-loop Optimize, save/load shapes.
+`--standalone` opens the instruments directly and refuses to start while FLEX
+holds them. When the app works through FLEX, a **FLEX** badge shows the
+station's name beside the status chips; while a run controls the station the
+live spectrum continues and changes from the app are refused with the name of
+the run.
 
-Everything is logged to the panel and to `data/<date>/session_*.log`; measurements and applied shapes are
-saved to `data/<date>/`. Simulator calibrations go to `data/sim_calibration/`, never to `calibration/`.
+- **Status strip** (tab-bar corner): spectrometer, SLM (temperature, voltage
+  modes, 30 min warm-up) and active calibration (amber when the SLM
+  temperature moved more than 1 °C since calibrating). Click it for the
+  **Status & Log** tab. Running jobs show in the bottom bar with Cancel.
+- **Spectrum**: live view, exposure and auto-exposure, background and
+  reference capture, transmission view, nm/THz axis with SLM stripe numbers,
+  FWHM / 1/e² / FWTM / transform-limit readout, frozen traces, save.
+- **SLM**: drive levels and predicted |E|² and phase, whole mask, single
+  stripe, moving block for alignment, voltage modes, init, live extinction
+  readout for polarizer alignment.
+- **Calibration**: 1 checks (equal-level and extinction), 2 stripe map,
+  3 per-stripe phase calibration, 4 verify, and the library of calibrations
+  (activate, make default).
+- **Shaping**: band, amplitude presets (Gaussian, super-Gaussian, sine,
+  notch, ramp, formula) as a transmission mask or an output-spectrum target,
+  phase (GDD/TOD/FOD, sine, formula) with a stripe-slope check, preview,
+  Apply or closed-loop Optimize, save and load shapes.
+
+## In a FLEX station
+
+```toml
+[instruments.slm]
+driver = "jenoptik.slm_s640d"
+
+[instruments.spectrometer]
+driver = "aseq.spectrometer"
+
+[instruments.shaper]
+driver = "pulse_shaper"
+uses = { slm = "slm", spectrometer = "spectrometer" }
+```
+
+or, with no hardware:
+
+```toml
+[instruments.shaper]
+driver = "pulse_shaper"
+simulate = true
+```
+
+The shaper owns the SLM and the spectrometer: everyone can read them, and
+they are changed through the shaper. Its operations:
+
+| Operation | Does |
+|---|---|
+| `spectrum(avg, settle)`, `wavelength()`, `state()`, `stripe_wavelengths()` | Read (never refused) |
+| `apply_phase(gdd, tod, fod, lam0, ...)` | A spectral phase at full transmission; refused if the SLM cannot represent it |
+| `apply_shape_spec(spec)` | A shape saved by the Shaping tab, open loop, mask mode |
+| `apply_shape(amplitude, phase)` | 640 amplitudes and phases through the active calibration |
+| `set_levels`, `set_mode`, `init_slm`, `reference_hi` | The SLM directly |
+| `set_exposure`, `set_dark`, `load_calibration` | Spectrometer and calibration |
+
+Its safe state is the SLM's off state: every stripe 0, both masks LOW
+voltage. Formulas are accepted only in the app, not through the station.
+
+In a run script, the app's routines work on the station's shaper unchanged:
+
+```python
+from flex_pulse_shaper.rig import Context
+from flex_pulse_shaper.routines.shaping import run_shape
+from flex_pulse_shaper.shapes import ShapeSpec, design
+from flex_pulse_shaper.station import StationRig
+
+
+def run(station, low=760, high=860, iterations=3):
+    rig = StationRig(station.shaper)
+    d = design(ShapeSpec(band=(low, high), preset="Gaussian"), rig.pixelmap.wavelength())
+    result = run_shape(rig, Context(), d, iterations=iterations)
+    return {"rms": result.rms}
+```
+
+## Calibrations and data
+
+Everything is kept under FLEX's data folder (`[data] root`, by default
+`%LOCALAPPDATA%\flex\data`):
+
+```
+pulse-shaper/calibration/            active calibrations (pixelmap.json, phase_LO.npz), loaded at start
+pulse-shaper/calibration/history/    every calibration accepted
+pulse-shaper/data/<date>/            measurements, saved shapes, session logs
+```
+
+The first time, the calibration folder is filled with the calibration this
+package ships (`src/flex_pulse_shaper/defaults/`). **On a PC that used the
+earlier `pulse-shaper` repository**, copy that repository's `calibration/`
+folder, including `history/`, into `pulse-shaper/calibration/` once, so its
+newer calibrations are used.
+
+The simulator uses the shipped calibration and keeps its own calibrations in
+`pulse-shaper/sim/`; it never writes to the lab's calibration folder.
+
+Calibrate with light through the shaper and the SLM warmed up 30 min
+(retardance drifts about 0.6 %/°C). Keep spectral phases smooth:
+stripe-to-stripe steps above about 0.5 rad diffract light out of the shaper
+(transmission drops to about 0.85 at 1.5 rad/stripe).
 
 ## Layout
 
-- `src/pulseshaping/spectrometer/` – ASEQ CCD spectrometer driver (ctypes over the vendor `libspectr` DLL, USB HID).
-- `src/pulseshaping/slm/` – Jenoptik SLM-S640d: `jenoptik.py` driver (vendor `slms.dll` is 32-bit only, so it
-  runs in a 32-bit Python helper, `_slms_server.py`, started automatically); `dualmask.py` (amplitude/phase <->
-  mask levels, stripe map, calibrations).
-- `src/pulseshaping/rig.py` – instrument-agnostic access (real or simulated) used by routines and the GUI.
-- `src/pulseshaping/routines/` – calibration and shaping routines shared by the GUI and the scripts.
-- `src/pulseshaping/shapes.py` – amplitude presets and phase specification (pure numpy).
-- `src/pulseshaping/sim.py` – simulated instruments.
-- `src/pulseshaping/gui/` – the GUI (PySide6 + pyqtgraph).
-- `scripts/` – command-line versions of the same steps.
-- `calibration/` – active calibrations (`pixelmap.json`, `phase_LO.npz`) and `history/`.
-- `Jenoptik__SLM/` – vendor CD contents (not in git; manual in `docs/`).
-
-## Setup
-
 ```
-uv sync
-uv python install cpython-3.12-windows-x86    # 32-bit Python for the SLM DLL
+src/flex_pulse_shaper/
+  rig.py           the setup as plain Python: what the app, the routines and the scripts use
+  station.py       the same interface through a FLEX station (StationRig)
+  instrument.py    the FLEX instrument (PulseShaper)
+  dualmask.py      amplitude/phase <-> mask levels, stripe map, calibrations (pure numpy)
+  shapes.py        amplitude presets and phase specification (pure numpy)
+  routines/        calibration and shaping routines, shared by the app and the scripts
+  sim.py           the simulated SLM and spectrometer, sharing one optical model
+  gui/             the app (PySide6 + pyqtgraph)
+  paths.py         where calibrations and data are kept
+  defaults/        the shipped calibration
+  factory_cal/     Jenoptik's factory curves for this SLM
+scripts/           command-line versions of the routines (all accept --sim)
+tests/             the instrument, the station and the app, on the simulator
 ```
 
-SLM USB driver: the SLM uses libusb-win32. Run `Jenoptik__SLM/Setup.exe` as administrator once
-(Ruby is optional), or install the libusb-win32 driver for the device with Zadig. Device Manager
-should then show "Jenoptik SLM-S".
+The SLM and spectrometer drivers are FLEX's (`flex_drivers.jenoptik`,
+`flex_drivers.aseq`), the same whether the app runs on its own or through a
+station.
 
-## Scripts (all accept `--sim`)
+## Scripts
 
 ```
-uv run scripts/test_spectrometer.py --live              # spectrometer only
-uv run scripts/system_test.py [--accept]                # checks + stripe map (--accept: new default map)
-uv run scripts/calibrate_phase.py [--threshold 5]       # per-stripe phase calibration + verification
-uv run scripts/amplitude_shape_demo.py                  # ramp | zero | Gaussian | zero | step + ramp
-uv run scripts/sine_shape_demo.py --periods 5           # sinusoidal spectrum
-uv run scripts/gui_smoke.py                             # headless GUI test in simulation (screenshots)
+uv run apps/flex-pulse-shaper/scripts/test_spectrometer.py --live
+uv run apps/flex-pulse-shaper/scripts/system_test.py [--accept]
+uv run apps/flex-pulse-shaper/scripts/calibrate_phase.py [--threshold 5]
+uv run apps/flex-pulse-shaper/scripts/amplitude_shape_demo.py
+uv run apps/flex-pulse-shaper/scripts/sine_shape_demo.py --periods 5
+uv run apps/flex-pulse-shaper/scripts/gui_smoke.py      # headless, screenshots of every tab
 ```
 
-Calibrate with light through the shaper and the SLM warmed up 30 min (retardance drifts ~0.6 %/°C).
-
-Using a calibration from Python:
+From Python, on its own:
 
 ```python
-from pulseshaping.rig import open_rig
-with open_rig() as rig:                                   # connects, loads calibration/, inits the SLM
-    rig.apply_shape(amplitude, phase)                     # 640-element arrays (0..1, rad)
+from flex_pulse_shaper.rig import open_rig
+
+with open_rig() as rig:                    # connects, loads the active calibration, inits the SLM
+    rig.apply_shape(amplitude, phase)      # 640 values each (0..1, rad)
 ```
 
-Keep spectral phases smooth: stripe-to-stripe phase steps above ~0.5 rad diffract light out of
-the shaper (T drops to ~0.85 at ~1.5 rad/stripe).
+## Tests
+
+```
+uv run pytest apps/flex-pulse-shaper
+```
+
+They run on the simulator: the instrument alone, in a station, the app on its
+own and through a station, and what happens during a run.

@@ -9,13 +9,12 @@ Afterwards the calibration is verified with amplitude/phase targets.
 
 Writes calibration/history/phase_<mode>_<timestamp>.npz and makes it the default
 (calibration/phase_<mode>.npz) unless --no-default; plots in data/phase_cal/<timestamp>/.
-Same routines as the GUI's Calibration tab (pulseshaping/routines/calibration.py).
+Same routines as the GUI's Calibration tab (flex_pulse_shaper/routines/calibration.py).
 """
 
 import argparse
 import shutil
 from datetime import datetime
-from pathlib import Path
 
 import matplotlib
 
@@ -23,9 +22,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from pulseshaping.rig import Context, open_rig
-from pulseshaping.routines.calibration import phase_calibration, verify
-from pulseshaping.slm import CAL_DIR, N_PIXELS
+from flex_pulse_shaper import paths
+from flex_pulse_shaper.dualmask import N_PIXELS
+from flex_pulse_shaper.rig import Context, open_rig
+from flex_pulse_shaper.routines.calibration import phase_calibration, verify
 
 
 def main():
@@ -39,7 +39,7 @@ def main():
     ap.add_argument("--sim", action="store_true", help="simulated instruments")
     args = ap.parse_args()
 
-    out = Path(__file__).resolve().parents[1] / "data" / "phase_cal" / datetime.now().strftime("%Y%m%d_%H%M%S")
+    out = paths.data_dir() / "phase_cal" / datetime.now().strftime("%Y%m%d_%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
     ctx = Context()
 
@@ -60,11 +60,11 @@ def main():
         res.cal.meta.update(date=stamp, sim=args.sim)
         res.cal.save(out / f"phase_{args.mode}.npz")
         if not args.sim:
-            hist = CAL_DIR / "history"
+            hist = paths.history_dir()
             hist.mkdir(parents=True, exist_ok=True)
             res.cal.save(hist / f"phase_{args.mode}_{stamp}.npz")
             if not args.no_default:
-                shutil.copy(hist / f"phase_{args.mode}_{stamp}.npz", CAL_DIR / f"phase_{args.mode}.npz")
+                shutil.copy(hist / f"phase_{args.mode}_{stamp}.npz", paths.calibration_dir() / f"phase_{args.mode}.npz")
                 print(f"New default: calibration/phase_{args.mode}.npz")
 
         rig.cal = res.cal
@@ -74,7 +74,7 @@ def main():
             print(f"  {name:24s}: target T {v['target']:.3f}, measured {v['measured']:.3f}, rms error {v['rms']:.3f}")
 
     np.savez(out / "raw.npz", wl=res.wl, **{f"{m}_{k}": v for m in "AB"
-                                           for k, v in zip(("levels", "S", "R", "Rmean"), res.raw[m])})
+                                           for k, v in zip(("levels", "S", "R", "Rmean"), res.raw[m], strict=True)})
     fig, ax = plt.subplots(2, 3, figsize=(15, 8))
     for r, m in enumerate("AB"):
         levels, S, R, _ = res.raw[m]

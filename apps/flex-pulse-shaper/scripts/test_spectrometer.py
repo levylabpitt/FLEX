@@ -11,7 +11,7 @@ import time
 
 import matplotlib.pyplot as plt
 
-from pulseshaping.spectrometer import ASEQSpectrometer, list_devices
+from flex_drivers.aseq.aseq import ASEQSpectrometer, list_devices
 
 
 def main() -> None:

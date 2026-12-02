@@ -150,7 +150,7 @@ class PhaseCalibration:
         # phi_curve is monotonic in level (LC retardance decreases with voltage; handle either sign).
         order = np.argsort(phi_curve)
         out = np.empty_like(t)
-        for i, (ti, si) in enumerate(zip(t, scale)):
+        for i, (ti, si) in enumerate(zip(t, scale, strict=True)):
             out[i] = np.interp(ti / si, phi_curve[order], self.levels[order])
         return np.clip(np.rint(out), 0, MAX_LEVEL).astype(np.uint16)
 

@@ -1,1 +1,1 @@
-"""Pulse shaper GUI. Start with ``uv run pulseshaping-gui`` (``--sim`` for simulated instruments)."""
+"""Pulse shaper GUI. Start with ``uv run flex-pulse-shaper`` (``--sim`` for simulated instruments)."""

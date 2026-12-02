@@ -4,6 +4,11 @@ All instrument access happens on one worker thread (:class:`HardwareThread`): jo
 queued and run one at a time; while idle it acquires live spectra and polls the SLM.
 The GUI talks only to :class:`System` (main thread), which mirrors the instrument state
 and re-emits everything as Qt signals.
+
+The hardware thread works in one of two ways. On its own it opens the SLM and the
+spectrometer (or the simulator's). When FLEX runs this pulse shaper, it uses the
+station's shaper instead (:class:`~flex_pulse_shaper.station.StationRig`): the same
+operations, under the station's rules.
 """
 
 from __future__ import annotations
@@ -20,20 +25,14 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
-from ..rig import Cancelled, Context, Rig
-from ..slm import CAL_DIR, PixelMap, StripeCalibration
+from .. import paths
+from ..dualmask import PixelMap, StripeCalibration
+from ..rig import Cancelled, Context, Rig, connect_slm, connect_spectrometer
 
-log = logging.getLogger("pulseshaping")
+log = logging.getLogger("flex_pulse_shaper")
 
-PROJECT_DIR = Path(__file__).resolve().parents[3]
 DISPLAY_HZ = 20  # max rate at which live spectra are pushed to the plots
-DATA_DIR = PROJECT_DIR / "data"
-
-
-def session_dir() -> Path:
-    d = DATA_DIR / datetime.now().strftime("%Y%m%d")
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+session_dir = paths.session_dir
 
 
 class Job:
@@ -54,9 +53,11 @@ class HardwareThread(QThread):
     job_finished = Signal(int, object, str)  # id, result, error ("" if ok)
     state = Signal(dict)
 
-    def __init__(self, sim: bool):
+    def __init__(self, sim: bool, station: tuple | None = None):
         super().__init__()
         self.sim = sim
+        #: (RemoteStation, shaper name) when FLEX holds the instruments; used on this thread only
+        self.station = station
         self.world = None
         self.rig = Rig()
         self._q: queue.Queue[Job] = queue.Queue()
@@ -146,6 +147,7 @@ class HardwareThread(QThread):
             "high": dict(r.high),
             "temps": self._temps,
             "live": self.live,
+            "station": self.station[1] if self.station else None,
         }
         if r.spec is not None:
             wl = r.wavelength
@@ -170,21 +172,28 @@ class HardwareThread(QThread):
             self._error["spec"] = f"{type(e).__name__}: {e}"
             raise
 
+    def _attach_station(self) -> None:
+        """Use the station's shaper for both instruments (once)."""
+        from ..station import StationRig
+
+        if not isinstance(self.rig, StationRig):
+            station, name = self.station
+            self.rig = StationRig(station.instruments[name])
+
     def _connect_spec(self, exposure_ms: float) -> dict:
-        if self.sim:
-            from ..sim import SimSpectrometer
-            spec = SimSpectrometer(self._world(), exposure_ms=exposure_ms)
-        else:
-            from ..spectrometer import ASEQSpectrometer
-            spec = ASEQSpectrometer(exposure_ms=exposure_ms)
-            raw = spec._read_calibration_from_flash().decode("utf-8", "ignore").splitlines()
-            spec.serial = raw[0].strip() if raw else None
+        if self.station is not None:
+            self._attach_station()
+            self._error["spec"] = ""
+            return {"serial": self.rig.spec.serial}
+        spec = connect_spectrometer(self._world() if self.sim else None, exposure_ms)
         self.rig.spec = spec
         self.rig._bins_key = None
         self._error["spec"] = ""
         return {"serial": getattr(spec, "serial", None)}
 
     def disconnect_spec(self) -> None:
+        if self.station is not None:  # the station keeps the spectrometer; nothing to release
+            return
         if self.rig.spec is not None:
             try:
                 self.rig.spec.close()
@@ -199,12 +208,12 @@ class HardwareThread(QThread):
             raise
 
     def _connect_slm(self, initialize: bool) -> dict:
-        if self.sim:
-            from ..sim import SimSLM
-            slm = SimSLM(self._world(), initialize=initialize)
-        else:
-            from ..slm import JenoptikSLM
-            slm = JenoptikSLM(initialize=initialize)
+        if self.station is not None:  # never reset what the station's SLM is showing
+            self._attach_station()
+            self._error["slm"] = ""
+            self._last_poll = 0
+            return {**self.rig.slm.version(), "guid": self.rig.slm.guid}
+        slm = connect_slm(self._world() if self.sim else None, initialize=initialize)
         self.rig.slm = slm
         if initialize:
             self.rig.levels_a[:] = 0
@@ -219,6 +228,8 @@ class HardwareThread(QThread):
         return info
 
     def disconnect_slm(self) -> None:
+        if self.station is not None:  # the station keeps the SLM; nothing to release
+            return
         if self.rig.slm is not None:
             try:
                 self.rig.slm.close()
@@ -237,10 +248,13 @@ class System(QObject):
     progress = Signal(str, float, str)
     job_data = Signal(str, object)
 
-    def __init__(self, sim: bool = False):
+    def __init__(self, sim: bool = False, station: tuple | None = None):
+        """``station``: (RemoteStation, shaper name) to work through FLEX; ``sim`` then says
+        whether that station's shaper is simulated."""
         super().__init__()
         self.sim = sim
-        self.hw = HardwareThread(sim)
+        self.station_name = station[0].name if station else None
+        self.hw = HardwareThread(sim, station)
         self.state: dict = {"spec": False, "slm": False, "sim": sim}
         self.wl: np.ndarray | None = None
         self.last: np.ndarray | None = None
@@ -338,7 +352,9 @@ class System(QObject):
     # -- calibration ----------------------------------------------------------------------
 
     def load_default_calibration(self) -> None:
-        pm, cal = CAL_DIR / "pixelmap.json", CAL_DIR / "phase_LO.npz"
+        # the simulator starts from the shipped calibration and never touches the lab's folder
+        folder = paths.defaults_dir() if self.sim else paths.calibration_dir()
+        pm, cal = folder / paths.PIXELMAP, folder / paths.phase_file("LO")
         if pm.exists():
             self.set_pixelmap(PixelMap.load(pm), pm)
         if cal.exists():
@@ -346,12 +362,12 @@ class System(QObject):
 
     def set_pixelmap(self, pm: PixelMap, path: Path | None = None) -> None:
         self.pixelmap, self.pixelmap_path = pm, path
-        self.run("Set pixel map", lambda hw, ctx: setattr(hw.rig, "pixelmap", pm), quiet=True)
+        self.run("Set pixel map", lambda hw, ctx: hw.rig.set_pixelmap(pm, path), quiet=True)
         self.calibration_changed.emit()
 
     def set_calibration(self, cal: StripeCalibration, path: Path | None = None) -> None:
         self.cal, self.cal_path = cal, path
-        self.run("Set calibration", lambda hw, ctx: setattr(hw.rig, "cal", cal), quiet=True)
+        self.run("Set calibration", lambda hw, ctx: hw.rig.set_calibration(cal, path), quiet=True)
         self.calibration_changed.emit()
 
     # -- reference / dark ------------------------------------------------------------------

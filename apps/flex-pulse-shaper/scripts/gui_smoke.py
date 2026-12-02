@@ -16,8 +16,9 @@ if sys.platform == "win32":
 
 from PySide6.QtWidgets import QApplication
 
-from pulseshaping.gui import theme
-from pulseshaping.gui.app import MainWindow
+from flex_pulse_shaper import paths
+from flex_pulse_shaper.gui import theme
+from flex_pulse_shaper.gui.app import MainWindow
 
 
 def pump(app, seconds):
@@ -37,7 +38,7 @@ def wait_idle(app, win, timeout=600):
 def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     out = Path(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else \
-        Path(__file__).resolve().parents[1] / "data" / "gui_smoke"
+        paths.data_dir() / "gui_smoke"
     out.mkdir(parents=True, exist_ok=True)
     app = QApplication(sys.argv[:1])
     theme.apply(app)

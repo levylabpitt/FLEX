@@ -142,6 +142,22 @@ to a `Rig`, and in station mode that is a `StationRig` with the same methods,
 which forwards them to the station's `PulseShaper`. Nothing above the rig
 knows which mode it is in.
 
+### A guide for AI agents
+
+An app can ship a guide that tells an AI agent how to use its instruments:
+how a request in the user's words maps to operations, what to ask when it is
+ambiguous, and how to check the result. It is a Markdown file in the package,
+named in the `APP` dict:
+
+```python
+APP = {"title": "Pulse shaper", "module": "flex_pulse_shaper", "guide": "guide.md", ...}
+```
+
+The MCP server's `guide` tool returns FLEX's run-writing guide followed by
+the guide of every installed app. Write it for a capable reader who has never
+seen the setup: the physics that matters, the units, the common requests and
+what to send for each.
+
 ### Procedures
 
 Operations of a composite should be short: set a pattern, take a spectrum,

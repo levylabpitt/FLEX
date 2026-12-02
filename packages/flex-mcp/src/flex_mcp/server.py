@@ -63,8 +63,10 @@ def build(bench: Bench | None = None) -> MCPServer:
     @server.tool()
     @_explained
     def guide() -> str:
-        """How to write a FLEX run script: its shape, how to record data, cleanup, and what
-        to avoid. Read it before the first `submit_run`."""
+        """How to write a FLEX run script (its shape, recording data, cleanup, what to avoid),
+        followed by a guide for each installed app's instruments, such as the pulse shaper:
+        how to translate a request into its operations and check the result. Read it before
+        the first `submit_run`."""
         return bench.guide()
 
     @server.tool()

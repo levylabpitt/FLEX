@@ -40,6 +40,7 @@ import numpy as np
 from flex.instrument import Instrument, Numbers, limits, read, write
 
 from . import paths
+from .analysis import spectrum_stats
 from .dualmask import MAX_LEVEL, N_PIXELS, PixelMap, StripeCalibration
 from .rig import SLM, Rig, Spectrometer, load_calibration
 from .shapes import SLOPE_MAX, SLOPE_WARN, PhaseSpec, ShapeSpec, design
@@ -114,6 +115,47 @@ class PulseShaper(Instrument):
             "dark": rig.dark is not None, "sim": self.sim,
         }
 
+    @read
+    @limits(avg=(1, 100))
+    def coverage(self, avg: int = 3) -> dict[str, Any]:
+        """What the shaper can act on: the wavelengths of its stripes, the part that is
+        calibrated, and where there is light now (measured through the SLM as it is set).
+        Shaping outside the light does nothing visible; outside the calibrated part the
+        result is approximate."""
+        swl = self._pixelmap().wavelength()
+        light = self.rig.per_stripe(self.rig.spectrum(int(avg)))
+        lit = light > 0.05 * max(float(light.max()), 1e-12)
+        return {
+            "stripes": {"count": N_PIXELS, "nm": _span(swl),
+                        "nm_per_stripe": float(np.mean(np.abs(np.diff(swl))))},
+            "calibrated_nm": _span(swl[self._calibrated()]) if self._calibrated().any() else None,
+            "light_nm": _span(swl[lit]) if lit.any() else None,
+            "spectrometer_nm": _span(self.rig.wavelength),
+            "note": "light_nm is where the spectrum is above 5 % of its peak, measured now",
+        }
+
+    @read
+    @limits(avg=(1, 1000), step_nm=(0.5, 50))
+    def measure(self, avg: int = 3, low: float = 0.0, high: float = 0.0,
+                step_nm: float = 2.0) -> dict[str, Any]:
+        """The spectrum, compact: counts averaged into ``step_nm`` bins between ``low`` and
+        ``high`` nm (default: where there is light), with its peak, centroid, widths (FWHM,
+        1/e², FWTM as [from, to, width] nm) and transform-limited duration (fs)."""
+        wl, s = self.rig.wavelength, self.rig.spectrum(int(avg), settle=True)
+        if not low or not high:
+            above = np.where(s > 0.01 * max(float(s.max()), 1e-12))[0]
+            lo_, hi_ = (float(wl[above].min()), float(wl[above].max())) if above.size else _span(wl)
+            low, high = low or lo_ - 10, high or hi_ + 10
+        edges = np.arange(min(low, high), max(low, high) + step_nm, step_nm)
+        idx = np.digitize(wl, edges)
+        nm, counts = [], []
+        for i in range(1, len(edges)):
+            sel = idx == i
+            if sel.any():
+                nm.append(round(float(edges[i - 1] + step_nm / 2), 3))
+                counts.append(round(float(s[sel].mean()), 1))
+        return {"nm": nm, "counts": counts, "stats": _plain(spectrum_stats(wl, s, (min(low, high), max(low, high))))}
+
     # -- the SLM, directly ------------------------------------------------------------------
 
     def set_levels(self, levels_a: Any, levels_b: Any) -> None:
@@ -164,6 +206,60 @@ class PulseShaper(Instrument):
         warnings = ([f"phase slope up to {worst:.2f} rad/stripe: expect some light loss"]
                     if worst > SLOPE_WARN else [])
         return {"max_phase_step": worst, "warnings": warnings}
+
+    def apply_transmission(self, wavelengths_nm: list[float], transmission: list[float],
+                           outside: float = 1.0, gdd: float = 0.0, tod: float = 0.0,
+                           fod: float = 0.0, lam0: float = 800.0) -> dict[str, Any]:
+        """A transmission profile in wavelength: intensity transmission (0..1) at the given
+        wavelengths, interpolated linearly between them; stripes outside their range get
+        ``outside``. A step needs two points at nearly the same wavelength. An optional
+        spectral phase (GDD fs², TOD fs³, FOD fs⁴ around ``lam0`` nm) is applied with it.
+        Returns what was done, and warnings for parts with no light or no calibration."""
+        wl_in, t_in = np.asarray(wavelengths_nm, dtype=float), np.asarray(transmission, dtype=float)
+        if wl_in.ndim != 1 or wl_in.size < 2 or wl_in.shape != t_in.shape:
+            raise ValueError("give at least two wavelengths and as many transmission values")
+        if not (np.all(np.isfinite(wl_in)) and np.all(np.isfinite(t_in))):
+            raise ValueError("wavelengths and transmission must be finite numbers")
+        if t_in.min() < 0 or t_in.max() > 1 or not 0 <= outside <= 1:
+            raise ValueError("transmission is intensity transmission, within 0..1")
+        order = np.argsort(wl_in, kind="stable")
+        swl = self._pixelmap().wavelength()
+        T = np.interp(swl, wl_in[order], t_in[order], left=outside, right=outside)
+        phase = PhaseSpec(lam0=lam0, gdd=gdd, tod=tod, fod=fod).evaluate(swl)
+        step = float(np.max(np.abs(np.diff(phase))))
+        if step > SLOPE_MAX:
+            raise ValueError(f"the phase changes by up to {step:.2f} rad between stripes (more than pi): "
+                             "not representable; reduce the dispersion")
+        # where the light is: one spectrum at full transmission, with the same phase
+        self.apply_shape(np.ones(N_PIXELS), phase)
+        light = self.rig.per_stripe(self.rig.spectrum(1, settle=True))
+        self.apply_shape(np.sqrt(T), phase)
+
+        changed = T < 0.99
+        lit = light > 0.05 * max(float(light.max()), 1e-12)
+        passes = T > 0.05
+        warnings = []
+        if step > SLOPE_WARN:
+            warnings.append(f"phase slope up to {step:.2f} rad/stripe: expect some light loss")
+        if passes.any() and not (passes & lit).any():
+            warnings.append(f"nothing that passes ({_ranges(swl, passes)}) has light: "
+                            f"the light is at {_ranges(swl, lit) or 'no wavelength'}")
+        elif passes.any() and (passes & lit).sum() < 0.5 * passes.sum():
+            warnings.append(f"most of what passes ({_ranges(swl, passes)}) has no light: "
+                            f"the light is at {_ranges(swl, lit)}")
+        if (changed & ~lit).any():
+            warnings.append(f"{_ranges(swl, changed & ~lit)}: reduced, but there is no light there, "
+                            "so this has no visible effect")
+        if (changed & lit & ~self._calibrated()).any():
+            warnings.append(f"{_ranges(swl, changed & lit & ~self._calibrated())}: outside the calibrated "
+                            "range, the transmission there is approximate")
+        return {
+            "stripes_reduced": int(changed.sum()),
+            "stripes_blocked": int((T < 0.01).sum()),
+            "reduced_nm": _span(swl[changed]) if changed.any() else None,
+            "max_phase_step": step,
+            "warnings": warnings,
+        }
 
     def apply_shape_spec(self, spec: dict[str, Any]) -> dict[str, Any]:
         """Apply a shape as saved by the app's Shaping tab (a preset, band, parameters and
@@ -226,6 +322,13 @@ class PulseShaper(Instrument):
             raise RuntimeError("no stripe map loaded: calibrate the shaper in the app first")
         return self.rig.pixelmap
 
+    def _calibrated(self) -> np.ndarray:
+        """Stripes whose phase was measured on both masks (the rest use the factory model)."""
+        meta = self.rig.cal.meta if self.rig.cal is not None else {}
+        if "measured_a" not in meta or "measured_b" not in meta:
+            return np.zeros(N_PIXELS, dtype=bool)
+        return np.asarray(meta["measured_a"], dtype=bool) & np.asarray(meta["measured_b"], dtype=bool)
+
     def _library_file(self, path: str) -> Path:
         p = Path(path).resolve()
         if not any(p.parent == folder.resolve() for folder in self.library):
@@ -234,6 +337,37 @@ class PulseShaper(Instrument):
         if not p.is_file():
             raise FileNotFoundError(f"no calibration file {p}")
         return p
+
+
+def _span(values: np.ndarray) -> list[float]:
+    return [round(float(np.min(values)), 2), round(float(np.max(values)), 2)]
+
+
+def _ranges(wavelengths: np.ndarray, mask: np.ndarray) -> str:
+    """The wavelength ranges of the stripes in ``mask``, e.g. "540-682 nm, 888-1011 nm".
+    Gaps of a few stripes are closed: they are noise, not structure."""
+    order = np.argsort(wavelengths)
+    wl, idx = wavelengths[order], np.flatnonzero(mask[order])
+    if idx.size == 0:
+        return ""
+    runs = [[idx[0], idx[0]]]
+    for i in idx[1:]:
+        if i - runs[-1][1] <= 3:
+            runs[-1][1] = i
+        else:
+            runs.append([i, i])
+    return ", ".join(f"{wl[a]:.0f}-{wl[b]:.0f} nm" for a, b in runs)
+
+
+def _plain(value: Any) -> Any:
+    """JSON-safe: tuples to lists, NaN to None."""
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if isinstance(value, float):
+        return None if not np.isfinite(value) else round(value, 4)
+    return value
 
 
 def _levels(values: Any) -> np.ndarray:

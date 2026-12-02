@@ -60,9 +60,11 @@ def available(group: str) -> dict[str, str]:
 
 
 def apps() -> dict[str, dict[str, str]]:
-    """Installed FLEX apps: ``{name: {"title", "description", "module"}}``. An app
-    declares itself with a ``flex.apps`` entry point naming such a dict; it is
-    started as ``python -m <module>``. One that cannot be loaded is left out."""
+    """Installed FLEX apps: ``{name: {"title", "description", "module", "guide"}}``. An
+    app declares itself with a ``flex.apps`` entry point naming such a dict; it is
+    started as ``python -m <module>``. ``guide`` is a file in that module telling AI
+    agents how to use the app's instruments (optional). One that cannot be loaded is
+    left out."""
     found: dict[str, dict[str, str]] = {}
     for ep in entry_points(group="flex.apps"):
         try:
@@ -71,7 +73,8 @@ def apps() -> dict[str, dict[str, str]]:
             continue
         if info.get("module"):
             found[ep.name] = {"title": info.get("title", ep.name),
-                              "description": info.get("description", ""), "module": info["module"]}
+                              "description": info.get("description", ""), "module": info["module"],
+                              "guide": info.get("guide", "")}
     return found
 
 

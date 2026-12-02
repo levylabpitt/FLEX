@@ -95,7 +95,10 @@ they are changed through the shaper. Its operations:
 
 | Operation | Does |
 |---|---|
+| `coverage()` | Where the stripes are, which part is calibrated, where there is light now |
+| `measure(avg, low, high, step_nm)` | The spectrum in bins, with peak, centroid, widths and transform limit |
 | `spectrum(avg, settle)`, `wavelength()`, `state()`, `stripe_wavelengths()` | Read (never refused) |
+| `apply_transmission(wavelengths_nm, transmission, outside, gdd, ...)` | An intensity transmission profile in wavelength, with an optional phase; warns where there is no light or no calibration |
 | `apply_phase(gdd, tod, fod, lam0, ...)` | A spectral phase at full transmission; refused if the SLM cannot represent it |
 | `apply_shape_spec(spec)` | A shape saved by the Shaping tab, open loop, mask mode |
 | `apply_shape(amplitude, phase)` | 640 amplitudes and phases through the active calibration |
@@ -105,7 +108,29 @@ they are changed through the shaper. Its operations:
 Its safe state is the SLM's off state: every stripe 0, both masks LOW
 voltage. Formulas are accepted only in the app, not through the station.
 
-In a run script, the app's routines work on the station's shaper unchanged:
+`flex_pulse_shaper.procedures.apply_and_verify` applies a transmission profile
+and measures what it achieved, against a spectrum taken at full transmission:
+
+```python
+from flex_pulse_shaper.procedures import apply_and_verify
+
+
+def run(station, cut_nm=700.0):
+    return apply_and_verify(station.shaper, [400, cut_nm - 0.1, cut_nm, 1200], [0, 0, 1, 1])
+```
+
+## Describing a shape to an AI
+
+With FLEX's MCP server, an assistant can shape the pulse from a description:
+"filter out everything below 760 nm", "a Gaussian transmission around 800 nm,
+20 nm wide", "add 500 fs² of GDD". The package ships a guide for agents
+(`src/flex_pulse_shaper/guide.md`), which the MCP server's `guide` tool hands
+to the assistant: check `coverage()` first, translate the request into an
+intensity transmission profile, ask when "Gaussian" could mean the mask or
+the output spectrum, and report the measured result with `apply_and_verify`.
+Every run waits for your approval in the FLEX dashboard.
+
+In a run script, the app's routines also work on the station's shaper unchanged:
 
 ```python
 from flex_pulse_shaper.rig import Context

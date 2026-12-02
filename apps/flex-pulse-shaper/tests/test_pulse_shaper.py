@@ -189,3 +189,82 @@ def test_real_hardware_config_composes_from_the_two_drivers():
         needed = PulseShaper.uses["slm" if cls is JenoptikSLM else "spectrometer"]
         members = {m for m in dir(needed) if not m.startswith("_")}
         assert members <= set(dir(cls)), members - set(dir(cls))
+
+
+# -- shaping from a description: what an AI agent is asked to do --------------------------
+
+
+def _gaussian(centre, fwhm, span=40.0):
+    import math
+
+    wl = [centre - span + i for i in range(int(2 * span) + 1)]
+    return wl, [math.exp(-4 * math.log(2) * (w - centre) ** 2 / fwhm ** 2) for w in wl]
+
+
+def test_coverage_says_what_the_shaper_can_act_on(shaper):
+    c = shaper.coverage()
+    assert c["stripes"]["count"] == N_PIXELS and c["stripes"]["nm"][0] < 600 < 1000 < c["stripes"]["nm"][1]
+    assert c["calibrated_nm"] == pytest.approx([742.3, 884.8], abs=0.5)  # the shipped calibration
+    lo, hi = c["light_nm"]
+    assert 650 < lo < 760 and 840 < hi < 950  # the simulated laser around 790 nm
+
+
+def test_filter_out_everything_below_a_wavelength(shaper):
+    from flex_pulse_shaper.procedures import apply_and_verify
+
+    r = apply_and_verify(shaper, [400, 759.9, 760, 1200], [0, 0, 1, 1])
+    assert r["rms_error"] < 0.06
+    below = [row["measured"] for row in r["comparison"] if row["nm"] < 750]
+    above = [row["measured"] for row in r["comparison"] if row["nm"] > 770]
+    assert below and max(below) < 0.1  # the extinction (about 2 %), a little more near the calibrated edge
+    assert above and min(above) > 0.95
+    assert any("no light there" in w for w in r["applied"]["warnings"])  # below the laser's spectrum
+
+
+def test_a_gaussian_transmission(shaper):
+    from flex_pulse_shaper.procedures import apply_and_verify
+
+    wl, T = _gaussian(800, 20)
+    r = apply_and_verify(shaper, wl, T, outside=0, step_nm=5)
+    assert r["rms_error"] < 0.1
+    peak = max(r["comparison"], key=lambda row: row["measured"])
+    assert 790 <= peak["nm"] <= 810 and peak["measured"] > 0.8
+    far = [row["measured"] for row in r["comparison"] if abs(row["nm"] - 800) > 35]
+    assert far and max(far) < 0.1
+
+
+def test_a_request_where_there_is_no_light_is_reported(shaper):
+    wl, T = _gaussian(600, 20)
+    warnings = shaper.apply_transmission(wl, T, outside=0)["warnings"]
+    assert any(w.startswith("nothing that passes") for w in warnings)
+    wl, T = _gaussian(680, 20)
+    warnings = shaper.apply_transmission(wl, T, outside=0)["warnings"]
+    assert any(w.startswith("most of what passes") for w in warnings)
+
+
+def test_transmission_requests_are_checked(shaper):
+    for wl, T in (([700], [1]), ([700, 800], [0, 1.5]), ([700, 800], [0, float("nan")]), ([700, 800], [1])):
+        with pytest.raises(ValueError):
+            shaper.apply_transmission(wl, T)
+    with pytest.raises(ValueError, match="more than pi"):
+        shaper.apply_transmission([700, 900], [1, 1], gdd=5e6)
+
+
+def test_measure_is_compact_and_json_safe(shaper):
+    import json
+
+    m = shaper.measure(step_nm=5)
+    assert 10 < len(m["nm"]) < 100 and len(m["nm"]) == len(m["counts"])
+    assert 700 < m["stats"]["peak_wl"] < 880 and len(m["stats"]["fwhm"]) == 3
+    json.loads(json.dumps(m, allow_nan=False))
+
+
+def test_an_agent_gets_the_shaper_guide():
+    from flex.components import apps
+
+    assert apps()["pulse-shaper"]["guide"] == "guide.md"
+    from flex_mcp.bench import Bench
+
+    text = Bench.guide()
+    assert text.startswith("# Writing a FLEX run") and "# The pulse shaper" in text
+    assert "apply_transmission" in text and "apply_and_verify" in text

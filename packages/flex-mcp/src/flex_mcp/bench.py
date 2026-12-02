@@ -197,11 +197,22 @@ class Bench:
 
     @staticmethod
     def guide() -> str:
-        """How to write a run script for FLEX (the text of the ``flex-run`` skill)."""
+        """How to write a run script for FLEX (the text of the ``flex-run`` skill), followed
+        by the guide of every installed app that has one."""
         text = files("flex_mcp").joinpath("skills/flex-run/SKILL.md").read_text(encoding="utf-8")
         if text.startswith("---"):  # the skill's front matter is for skill loaders, not readers
             text = text.split("---", 2)[2]
-        return text.strip()
+        parts = [text.strip()]
+        from flex.components import apps
+
+        for _name, info in sorted(apps().items()):
+            if not info.get("guide"):
+                continue
+            try:
+                parts.append(files(info["module"]).joinpath(info["guide"]).read_text(encoding="utf-8").strip())
+            except Exception:  # an app whose guide cannot be read: the rest still helps
+                continue
+        return "\n\n---\n\n".join(parts)
 
 
 def _run(rec: dict, *, log: bool = False) -> dict[str, Any]:

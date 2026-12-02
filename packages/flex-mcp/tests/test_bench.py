@@ -215,3 +215,44 @@ def test_over_the_mcp_protocol(bench):
 
     asyncio.run(session())
     assert source.values["voltage"] == 1.0
+
+
+def test_an_agent_shapes_a_pulse_from_a_description(tmp_path):
+    """The whole path: describe the station, submit a run that filters, a person approves,
+    the result comes back with the measured transmission."""
+    pytest.importorskip("flex_pulse_shaper")
+    from flex_pulse_shaper import paths
+
+    config = tmp_path / "flex.toml"
+    config.write_text("[data]\n" + f'root = "{tmp_path.as_posix()}"\n'
+                      "[lab]\nstation = \"optics\"\n"
+                      "[instruments.shaper]\ndriver = \"pulse_shaper\"\nsimulate = true\n", encoding="utf-8")
+    paths.root.cache_clear()
+    paths.calibration_dir.cache_clear()
+    station = Station.load(config)
+    stations = StationServer(station)
+    stations.start()
+    runner = RunServer(f"tcp://127.0.0.1:{stations.port}", root=tmp_path / "runs", approval=["mcp"], config=config)
+    runner.start()
+    config.write_text(config.read_text(encoding="utf-8")
+                      + f"[server]\nport = {stations.port}\n[runner]\nport = {runner.port}\n", encoding="utf-8")
+    try:
+        agent = Bench(config)
+        assert "coverage" in agent.describe()["instruments"]["shaper"]["operations"]
+        coverage = agent.call_read("shaper", "coverage")
+        assert coverage["light_nm"][0] < 760 < coverage["light_nm"][1]
+        script = ("from flex_pulse_shaper.procedures import apply_and_verify\n\n"
+                  "def run(station, cut_nm=760.0):\n"
+                  "    return apply_and_verify(station.shaper, [400, cut_nm - 0.1, cut_nm, 1200], [0, 0, 1, 1])\n")
+        submitted = agent.submit(script, {"cut_nm": 760.0}, "filter below 760 nm")
+        with RunClient(f"tcp://127.0.0.1:{runner.port}", timeout=5.0) as person:
+            person.approve(submitted["id"])
+        done = agent.wait(submitted["id"], timeout=120)
+        assert done["status"] == "done", done
+        assert done["result"]["rms_error"] < 0.06
+    finally:
+        runner.stop()
+        stations.stop()
+        station.close()
+        paths.root.cache_clear()
+        paths.calibration_dir.cache_clear()

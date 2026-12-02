@@ -17,7 +17,9 @@ run lease, the safe state.
 shape, how to record data, how to wait for an instrument, what to put in the
 cleanup, and what to avoid. The MCP server hands the same text to any agent
 that asks through its `guide` tool, so an agent without skill support gets it
-too.
+too, followed by the guide of each installed app (the pulse shaper's explains
+how to turn "filter out everything below 700 nm" into its operations; see
+[Apps](apps.md#a-guide-for-ai-agents)).
 
 ## What an agent can do
 

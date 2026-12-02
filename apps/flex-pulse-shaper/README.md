@@ -133,14 +133,13 @@ Every run waits for your approval in the FLEX dashboard.
 In a run script, the app's routines also work on the station's shaper unchanged:
 
 ```python
-from flex_pulse_shaper.rig import Context
+from flex_pulse_shaper.rig import Context, Rig
 from flex_pulse_shaper.routines.shaping import run_shape
 from flex_pulse_shaper.shapes import ShapeSpec, design
-from flex_pulse_shaper.station import StationRig
 
 
 def run(station, low=760, high=860, iterations=3):
-    rig = StationRig(station.shaper)
+    rig = Rig(station.shaper)
     d = design(ShapeSpec(band=(low, high), preset="Gaussian"), rig.pixelmap.wavelength())
     result = run_shape(rig, Context(), d, iterations=iterations)
     return {"rms": result.rms}
@@ -175,9 +174,11 @@ stripe-to-stripe steps above about 0.5 rad diffract light out of the shaper
 
 ```
 src/flex_pulse_shaper/
-  rig.py           the setup as plain Python: what the app, the routines and the scripts use
-  station.py       the same interface through a FLEX station (StationRig)
-  instrument.py    the FLEX instrument (PulseShaper)
+  instrument.py    the shaper (PulseShaper): its operations and its state
+  hardware.py      what it does with the SLM and the spectrometer (private to it)
+  rig.py           the app's view of a PulseShaper, its own or a station's: arrays, local binning
+  station.py       finding the station's shaper
+  procedures.py    apply_and_verify, for run scripts and AI agents
   dualmask.py      amplitude/phase <-> mask levels, stripe map, calibrations (pure numpy)
   shapes.py        amplitude presets and phase specification (pure numpy)
   routines/        calibration and shaping routines, shared by the app and the scripts
@@ -190,9 +191,11 @@ scripts/           command-line versions of the routines (all accept --sim)
 tests/             the instrument, the station and the app, on the simulator
 ```
 
-The SLM and spectrometer drivers are FLEX's (`flex_drivers.jenoptik`,
-`flex_drivers.aseq`), the same whether the app runs on its own or through a
-station.
+The app always works on a `PulseShaper`: on its own it makes one and
+attaches the SLM and spectrometer as they connect; through FLEX it uses the
+station's. The window and the routines are the same code in both cases. The
+SLM and spectrometer drivers are FLEX's (`flex_drivers.jenoptik`,
+`flex_drivers.aseq`).
 
 ## Scripts
 
@@ -205,7 +208,7 @@ uv run apps/flex-pulse-shaper/scripts/sine_shape_demo.py --periods 5
 uv run apps/flex-pulse-shaper/scripts/gui_smoke.py      # headless, screenshots of every tab
 ```
 
-From Python, on its own:
+From Python, on its own (with FLEX running the shaper, use `Rig(flex.open_station().shaper)`):
 
 ```python
 from flex_pulse_shaper.rig import open_rig

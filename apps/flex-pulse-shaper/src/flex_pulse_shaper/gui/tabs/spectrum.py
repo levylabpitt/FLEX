@@ -263,7 +263,7 @@ class SpectrumTab(QWidget):
         target = 0.6 * SAT_COUNTS
 
         def fn(hw, ctx):
-            spec = hw.rig.spec
+            spec = hw.rig  # exposure_ms reads and sets the shaper's
             for i in range(8):
                 s = hw.rig.spectrum(1)
                 peak = max(s.max(), 1.0)

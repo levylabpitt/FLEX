@@ -1,22 +1,20 @@
-"""Instrument-agnostic access to the shaper (real or simulated instruments).
+"""The shaper's hardware, held by the instrument: an SLM, a spectrometer and the calibration.
 
-:class:`Rig` wraps a spectrometer and an SLM (either may be ``None``) plus the active
-calibration, and provides the operations every routine needs: averaged spectra with
-LC settling, per-stripe binning, tracked SLM state and HIGH/4095 references.
+:class:`Hardware` is the state behind :class:`~flex_pulse_shaper.instrument.PulseShaper`:
+averaged spectra with LC settling and background subtraction, per-stripe binning,
+tracked SLM levels and voltage modes, shapes through the active calibration, and
+HIGH/4095 references. Either part may be absent (``None``) while an app connects
+its hardware one piece at a time.
 
-The instruments are anything with the methods of :class:`Spectrometer` and
-:class:`SLM`: FLEX's drivers for the real ones (``flex_drivers.aseq``,
-``flex_drivers.jenoptik``), or the simulator's (:mod:`flex_pulse_shaper.sim`).
-
-:class:`Context` carries progress reporting and cancellation for long routines; the GUI
-passes one that emits Qt signals, scripts can use the default (prints progress).
+The parts are anything with the methods of :class:`Spectrometer` and :class:`SLM`:
+FLEX's drivers for the real ones (``flex_drivers.aseq``, ``flex_drivers.jenoptik``),
+or the simulator's (:mod:`flex_pulse_shaper.sim`). Code outside the instrument uses
+:class:`flex_pulse_shaper.rig.Rig` instead.
 """
 
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -26,10 +24,6 @@ from . import paths
 from .dualmask import N_PIXELS, PixelMap, StripeCalibration, shape_to_levels
 
 SETTLE_S = 0.3  # LC response margin after changing the SLM
-
-
-class Cancelled(Exception):
-    pass
 
 
 @runtime_checkable
@@ -79,34 +73,7 @@ def bin_per_stripe(s: np.ndarray, bins: list[np.ndarray]) -> np.ndarray:
     return np.array([s[b].mean() if b.any() else 0.0 for b in bins])
 
 
-@dataclass
-class Context:
-    """Progress + cancellation hooks for long routines."""
-
-    on_progress: Callable[[float, str], None] | None = None
-    on_data: Callable[[str, object], None] | None = None  # live partial results (name, payload)
-    is_cancelled: Callable[[], bool] = lambda: False
-    _last_msg: str = field(default="", repr=False)
-
-    def progress(self, fraction: float, message: str = "") -> None:
-        if self.is_cancelled():
-            raise Cancelled()
-        if self.on_progress:
-            self.on_progress(fraction, message)
-        elif message and message != self._last_msg:
-            print(f"[{fraction * 100:5.1f} %] {message}")
-            self._last_msg = message
-
-    def data(self, name: str, payload) -> None:
-        if self.on_data:
-            self.on_data(name, payload)
-
-    def check(self) -> None:
-        if self.is_cancelled():
-            raise Cancelled()
-
-
-class Rig:
+class Hardware:
     def __init__(self, spec=None, slm=None, pixelmap: PixelMap | None = None,
                  cal: StripeCalibration | None = None):
         self.spec = spec
@@ -214,44 +181,3 @@ def connect_slm(sim_world=None, initialize: bool = True, guid: str = ""):
     from flex_drivers.jenoptik import JenoptikSLM
 
     return JenoptikSLM("slm", guid=guid, initialize=initialize)
-
-
-class open_rig:
-    """Context manager for scripts: connect (real or simulated) instruments + load the default calibration.
-
-        with open_rig(sim=False, exposure_ms=1.5) as rig:
-            ...
-    The SLM is initialised on entry; on exit it is reset unless ``leave_on`` is True.
-    """
-
-    def __init__(self, sim: bool = False, exposure_ms: float = 1.5, load_calibration: bool = True,
-                 leave_on: bool = False):
-        self.sim, self.exposure_ms, self.load, self.leave_on = sim, exposure_ms, load_calibration, leave_on
-        self.rig = None
-
-    def __enter__(self) -> Rig:
-        world = None
-        if self.sim:
-            from .sim import SimWorld
-
-            world = SimWorld()
-        spec = connect_spectrometer(world, self.exposure_ms)
-        try:
-            slm = connect_slm(world)
-        except Exception:
-            spec.close()
-            raise
-        pm = cal = None
-        if self.load:  # the simulator uses the shipped calibration and never the lab's folder
-            pm, cal = load_calibration(paths.defaults_dir() if self.sim else None)
-        self.rig = Rig(spec, slm, pm, cal)
-        return self.rig
-
-    def __exit__(self, *exc) -> None:
-        r = self.rig
-        try:
-            if not self.leave_on:
-                r.init_slm()
-        finally:
-            r.slm.close()
-            r.spec.close()

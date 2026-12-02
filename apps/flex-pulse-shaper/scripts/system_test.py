@@ -40,7 +40,8 @@ def main() -> None:
     ctx = Context()
 
     with open_rig(sim=args.sim, exposure_ms=args.exposure) as rig:
-        print(f"SLM {rig.slm.guid}, T = {rig.slm.temperature('A'):.1f} C; "
+        st = rig.state()
+        print(f"SLM {st['guid']}, T = {st['temperatures'][0]:.1f} C; "
               f"spectrometer {rig.wavelength[0]:.0f}-{rig.wavelength[-1]:.0f} nm")
         chk = polarizer_check(rig, ctx, args.avg)
         print("\nPolarizer check (A = B, expect ~1): " +

@@ -9,7 +9,7 @@ from datetime import datetime
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QTextCharFormat
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
     QGroupBox,
@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMessageBox,
-    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QStatusBar,
@@ -28,7 +27,7 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .system import System, session_dir
-from .widgets import QtLogHandler, StatusChip, StatusRow, muted
+from .widgets import LogPanel, StatusChip, StatusRow, muted
 
 log = logging.getLogger("flex_pulse_shaper")
 WARMUP_MIN = 30
@@ -114,27 +113,6 @@ class StatusStrip(QWidget):
     def refresh(self) -> None:
         for key, (state, short, long) in describe(self.sys).items():
             self.chips[key].set(state, short, long.replace("<br>", "\n").replace("<b>", "").replace("</b>", ""))
-
-
-class LogPanel(QPlainTextEdit):
-    COLORS = {logging.WARNING: theme.WARN, logging.ERROR: theme.ERROR}
-
-    def __init__(self):
-        super().__init__()
-        self.setReadOnly(True)
-        self.setMaximumBlockCount(5000)
-        self.setStyleSheet("font-family: Consolas, 'Cascadia Mono', monospace; font-size: 9.5pt;")
-        self.handler = QtLogHandler()
-        self.handler.record.connect(self.append_record)
-
-    def append_record(self, text: str, level: int) -> None:
-        fmt = QTextCharFormat()
-        fmt.setForeground(QColor(self.COLORS.get(level, theme.TEXT)))
-        cur = self.textCursor()
-        cur.movePosition(cur.MoveOperation.End)
-        cur.insertText(text + "\n", fmt)
-        self.setTextCursor(cur)
-        self.ensureCursorVisible()
 
 
 class StatusTab(QWidget):

@@ -18,12 +18,12 @@ or, with no hardware, just::
     driver = "pulse_shaper"
     simulate = true
 
-:class:`PulseShaper` is a composite instrument around a :class:`~flex_pulse_shaper.rig.Rig`:
-it owns the SLM and the spectrometer, so everything that changes them goes
-through it. Its operations are the rig's, in plain data (lists, not arrays),
-plus :meth:`apply_phase` and :meth:`apply_shape_spec` for runs that want a
-shape without the GUI. The desktop app connects to it when FLEX is running
-(see :mod:`flex_pulse_shaper.station`).
+:class:`PulseShaper` is a composite instrument: it owns the SLM and the
+spectrometer, so everything that changes them goes through it, and it holds
+the shaper's state (levels, voltage modes, background, calibration). Its
+operations take and return plain data (lists, not arrays), so they are the
+same on the instrument itself and through a station. The desktop app talks
+to it in both cases, through :class:`~flex_pulse_shaper.rig.Rig`.
 
 Calibrations are only loaded from the calibration library folders
 (:mod:`flex_pulse_shaper.paths`): a calibration file can carry pickled data, so
@@ -37,12 +37,12 @@ from typing import Any
 
 import numpy as np
 
-from flex.instrument import Instrument, Numbers, limits, read, write
+from flex.instrument import Instrument, Numbers, limits, local, read, write
 
 from . import paths
 from .analysis import spectrum_stats
 from .dualmask import MAX_LEVEL, N_PIXELS, PixelMap, StripeCalibration
-from .rig import SLM, Rig, Spectrometer, load_calibration
+from .hardware import SLM, Hardware, Spectrometer, load_calibration
 from .shapes import SLOPE_MAX, SLOPE_WARN, PhaseSpec, ShapeSpec, design
 
 
@@ -51,31 +51,56 @@ class PulseShaper(Instrument):
 
     uses = {"slm": SLM, "spectrometer": Spectrometer}
 
-    def __init__(self, name: str = "shaper", *, slm: Any, spectrometer: Any, sim: bool = False,
-                 **kwargs: Any):
+    def __init__(self, name: str = "shaper", *, slm: Any = None, spectrometer: Any = None,
+                 sim: bool = False, **kwargs: Any):
+        """``slm`` / ``spectrometer``: the parts, or None while an app has not connected
+        them yet (see :meth:`attach`). In a station both are always given."""
         super().__init__(name, **kwargs)
-        self.use(slm=slm, spectrometer=spectrometer)
         self.sim = sim
         #: where calibrations may be loaded from: the lab's library, or the shipped one when simulating
         self.library = [paths.defaults_dir(), paths.history_dir(sim=True)] if sim else \
             [paths.calibration_dir(), paths.history_dir()]
-        self.rig = Rig(spectrometer, slm, *load_calibration(self.library[0]))
+        self.hw = Hardware(None, None, *load_calibration(self.library[0]))
         self.calibration_files = {"pixelmap": str(self.library[0] / paths.PIXELMAP),
                                   "phase": str(self.library[0] / paths.phase_file("LO"))}
-        self.rig.high = {m: bool(slm.is_high_voltage(m)) for m in "AB"}
+        self.use(slm=None, spectrometer=None)
+        self.attach(slm=slm, spectrometer=spectrometer, initialize=False)
 
-        self.add_parameter("exposure", getter=lambda: spectrometer.exposure_ms,
+        self.add_parameter("exposure", getter=lambda: self._spectrometer().exposure_ms,
                            setter=self.set_exposure, unit="ms", vals=Numbers(0.01, 60_000),
                            doc="Spectrometer exposure")
-        self.add_parameter("temperature_a", getter=lambda: slm.temperature("A"), unit="°C",
+        self.add_parameter("temperature_a", getter=lambda: self._slm().temperature("A"), unit="°C",
                            doc="SLM mask A temperature")
-        self.add_parameter("temperature_b", getter=lambda: slm.temperature("B"), unit="°C",
+        self.add_parameter("temperature_b", getter=lambda: self._slm().temperature("B"), unit="°C",
                            doc="SLM mask B temperature")
+
+    @local
+    def attach(self, slm: Any = ..., spectrometer: Any = ..., initialize: bool = True) -> None:
+        """Connect or remove a part: an app that opens the hardware itself, one piece at a
+        time. ``...`` leaves a part as it is, None removes it. ``initialize``: the SLM
+        was initialised on connecting (every stripe 0, LOW voltage); otherwise its voltage
+        modes are read from it. Not offered through a station."""
+        parts = dict(self.components)
+        if spectrometer is not ...:
+            parts["spectrometer"] = spectrometer
+            self.hw.spec = spectrometer
+            self.hw._bins_key = None
+        if slm is not ...:
+            parts["slm"] = slm
+            self.hw.slm = slm
+            if slm is not None:
+                if initialize:
+                    self.hw.levels_a[:] = 0
+                    self.hw.levels_b[:] = 0
+                    self.hw.high = {"A": False, "B": False}
+                else:  # an unknown pattern on the device: mirror what can be read
+                    self.hw.high = {m: bool(slm.is_high_voltage(m)) for m in "AB"}
+        self.use(slm=parts.get("slm"), spectrometer=parts.get("spectrometer"))
 
     @classmethod
     def simulated(cls, name: str = "shaper", **options: Any) -> PulseShaper:
         """The shaper with the simulator's SLM and spectrometer, sharing one optical model."""
-        from .rig import connect_slm, connect_spectrometer
+        from .hardware import connect_slm, connect_spectrometer
         from .sim import SimWorld
 
         world = SimWorld()
@@ -87,14 +112,16 @@ class PulseShaper(Instrument):
     @read
     def wavelength(self) -> list[float]:
         """Wavelength of every spectrometer pixel (nm)."""
-        return self.rig.wavelength.tolist()
+        self._spectrometer()
+        return self.hw.wavelength.tolist()
 
     @read
     @limits(avg=(1, 1000))
     def spectrum(self, avg: int = 1, settle: bool = False) -> list[float]:
         """A spectrum (counts per pixel, dark-subtracted), averaged ``avg`` times. ``settle``
         waits for the liquid crystal after an SLM change and drops one frame first."""
-        return self.rig.spectrum(int(avg), settle=bool(settle)).tolist()
+        self._spectrometer()
+        return self.hw.spectrum(int(avg), settle=bool(settle)).tolist()
 
     @read
     def stripe_wavelengths(self) -> list[float]:
@@ -103,17 +130,35 @@ class PulseShaper(Instrument):
 
     @read
     def state(self) -> dict[str, Any]:
-        """Levels, voltage modes, temperatures, exposure, and the active calibration."""
-        rig, slm, spec = self.rig, self.rig.slm, self.rig.spec
+        """Which parts are connected, levels, voltage modes, temperatures, exposure, the
+        spectrometer's range, and the active calibration."""
+        hw, slm, spec = self.hw, self.hw.slm, self.hw.spec
+        wl = hw.wavelength if spec is not None else None
         return {
-            "levels_a": rig.levels_a.tolist(), "levels_b": rig.levels_b.tolist(), "high": dict(rig.high),
-            "temperatures": [slm.temperature("A"), slm.temperature("B")],
-            "exposure_ms": spec.exposure_ms, "serial": getattr(spec, "serial", None),
-            "guid": getattr(slm, "guid", ""), "version": slm.version(),
+            "spectrometer": spec is not None, "slm": slm is not None, "sim": self.sim,
+            "levels_a": hw.levels_a.tolist(), "levels_b": hw.levels_b.tolist(), "high": dict(hw.high),
+            "temperatures": [slm.temperature("A"), slm.temperature("B")] if slm is not None else None,
+            "guid": getattr(slm, "guid", None) if slm is not None else None,
+            "version": slm.version() if slm is not None else None,
+            "exposure_ms": spec.exposure_ms if spec is not None else None,
+            "serial": getattr(spec, "serial", None) if spec is not None else None,
+            "wavelength_range": [float(wl.min()), float(wl.max())] if wl is not None else None,
+            "pixelmap": list(hw.pixelmap.coeffs) if hw.pixelmap is not None else None,
             "calibration": {k: v for k, v in self.calibration_files.items() if v},
-            "calibration_meta": dict(rig.cal.meta) if rig.cal is not None else None,
-            "dark": rig.dark is not None, "sim": self.sim,
+            "calibration_meta": _plain(dict(hw.cal.meta)) if hw.cal is not None else None,
+            "dark": hw.dark is not None,
         }
+
+    @read
+    def phase_calibration(self) -> dict[str, Any] | None:
+        """The active phase calibration's arrays, for a program on another PC that cannot
+        read the station's files."""
+        cal = self.hw.cal
+        if cal is None:
+            return None
+        return {"levels_a": cal.levels_a.tolist(), "phi_a": cal.phi_a.tolist(),
+                "levels_b": cal.levels_b.tolist(), "phi_b": cal.phi_b.tolist(),
+                "meta": _plain(dict(cal.meta))}
 
     @read
     @limits(avg=(1, 100))
@@ -123,14 +168,14 @@ class PulseShaper(Instrument):
         Shaping outside the light does nothing visible; outside the calibrated part the
         result is approximate."""
         swl = self._pixelmap().wavelength()
-        light = self.rig.per_stripe(self.rig.spectrum(int(avg)))
+        light = self.hw.per_stripe(self.hw.spectrum(int(avg)))
         lit = light > 0.05 * max(float(light.max()), 1e-12)
         return {
             "stripes": {"count": N_PIXELS, "nm": _span(swl),
                         "nm_per_stripe": float(np.mean(np.abs(np.diff(swl))))},
             "calibrated_nm": _span(swl[self._calibrated()]) if self._calibrated().any() else None,
             "light_nm": _span(swl[lit]) if lit.any() else None,
-            "spectrometer_nm": _span(self.rig.wavelength),
+            "spectrometer_nm": _span(self.hw.wavelength),
             "note": "light_nm is where the spectrum is above 5 % of its peak, measured now",
         }
 
@@ -141,7 +186,7 @@ class PulseShaper(Instrument):
         """The spectrum, compact: counts averaged into ``step_nm`` bins between ``low`` and
         ``high`` nm (default: where there is light), with its peak, centroid, widths (FWHM,
         1/e², FWTM as [from, to, width] nm) and transform-limited duration (fs)."""
-        wl, s = self.rig.wavelength, self.rig.spectrum(int(avg), settle=True)
+        wl, s = self.hw.wavelength, self.hw.spectrum(int(avg), settle=True)
         if not low or not high:
             above = np.where(s > 0.01 * max(float(s.max()), 1e-12))[0]
             lo_, hi_ = (float(wl[above].min()), float(wl[above].max())) if above.size else _span(wl)
@@ -160,34 +205,40 @@ class PulseShaper(Instrument):
 
     def set_levels(self, levels_a: Any, levels_b: Any) -> None:
         """Drive levels of every stripe of both masks (0..4095; one value sets all stripes)."""
-        self.rig.set_levels(_levels(levels_a), _levels(levels_b))
+        self._slm()
+        self.hw.set_levels(_levels(levels_a), _levels(levels_b))
 
     @limits(mask=("A", "B"))
     def set_mode(self, mask: str, high: bool) -> None:
         """Voltage range of one mask: LOW (0-4.5 V) or HIGH (0-8 V)."""
-        self.rig.set_mode(mask, bool(high))
+        self._slm()
+        self.hw.set_mode(mask, bool(high))
 
     def init_slm(self) -> None:
         """Every stripe to 0, both masks to LOW voltage."""
-        self.rig.init_slm()
+        self._slm()
+        self.hw.init_slm()
 
     @write
     @limits(avg=(1, 1000))
     def reference_hi(self, avg: int = 3) -> list[float]:
         """Spectrum with the SLM nearly inactive (both masks HIGH, 4095), for normalising.
         The masks' voltage modes are restored afterwards; the levels are left at 4095."""
-        return self.rig.reference_hi(int(avg)).tolist()
+        self._slm()
+        self._spectrometer()
+        return self.hw.reference_hi(int(avg)).tolist()
 
     # -- shaping -----------------------------------------------------------------------
 
-    def apply_shape(self, amplitude: Any, phase: Any) -> dict[str, list[int]]:
+    def apply_shape(self, amplitude: Any, phase: Any) -> dict[str, Any]:
         """Field amplitude (0..1) and spectral phase (rad) per stripe, through the active
-        calibration. Returns the drive levels sent."""
+        calibration. Returns the drive levels sent and the masks' voltage modes."""
         amp, ph = _per_stripe(amplitude, "amplitude"), _per_stripe(phase, "phase")
         if np.any(amp < 0) or np.any(amp > 1):
             raise ValueError("amplitude must be within 0..1")
-        la, lb = self.rig.apply_shape(amp, ph)
-        return {"levels_a": la.tolist(), "levels_b": lb.tolist()}
+        self._slm()
+        la, lb = self.hw.apply_shape(amp, ph)
+        return {"levels_a": la.tolist(), "levels_b": lb.tolist(), "high": dict(self.hw.high)}
 
     @limits(lam0=(300, 1500))
     def apply_phase(self, gdd: float = 0.0, tod: float = 0.0, fod: float = 0.0, lam0: float = 800.0,
@@ -232,7 +283,7 @@ class PulseShaper(Instrument):
                              "not representable; reduce the dispersion")
         # where the light is: one spectrum at full transmission, with the same phase
         self.apply_shape(np.ones(N_PIXELS), phase)
-        light = self.rig.per_stripe(self.rig.spectrum(1, settle=True))
+        light = self.hw.per_stripe(self.hw.spectrum(1, settle=True))
         self.apply_shape(np.sqrt(T), phase)
 
         changed = T < 0.99
@@ -280,27 +331,27 @@ class PulseShaper(Instrument):
     @limits(ms=(0.01, 60_000))
     def set_exposure(self, ms: float) -> None:
         """Spectrometer exposure (ms)."""
-        self.rig.spec.exposure_ms = float(ms)
-        self.rig._bins_key = None
+        self._spectrometer().exposure_ms = float(ms)
+        self.hw._bins_key = None
 
     def set_dark(self, counts: list[float] | None = None) -> None:
         """A background spectrum subtracted from every spectrum; None removes it."""
         if counts is None:
-            self.rig.dark = None
+            self.hw.dark = None
             return
         dark = np.asarray(counts, dtype=float)
-        if dark.shape != self.rig.wavelength.shape or not np.all(np.isfinite(dark)):
-            raise ValueError(f"the background must have {self.rig.wavelength.size} finite values")
-        self.rig.dark = dark
+        if dark.shape != self.hw.wavelength.shape or not np.all(np.isfinite(dark)):
+            raise ValueError(f"the background must have {self.hw.wavelength.size} finite values")
+        self.hw.dark = dark
 
     def load_calibration(self, pixelmap: str = "", phase: str = "") -> dict[str, str]:
         """Activate a stripe map and/or phase calibration from the calibration library."""
         if pixelmap:
-            self.rig.pixelmap = PixelMap.load(self._library_file(pixelmap))
-            self.rig._bins_key = None
+            self.hw.pixelmap = PixelMap.load(self._library_file(pixelmap))
+            self.hw._bins_key = None
             self.calibration_files["pixelmap"] = str(self._library_file(pixelmap))
         if phase:
-            self.rig.cal = StripeCalibration.load(self._library_file(phase))
+            self.hw.cal = StripeCalibration.load(self._library_file(phase))
             self.calibration_files["phase"] = str(self._library_file(phase))
         return dict(self.calibration_files)
 
@@ -308,7 +359,8 @@ class PulseShaper(Instrument):
 
     def safe(self) -> None:
         """Every stripe to 0 and both masks to LOW voltage: the SLM's off state."""
-        self.rig.init_slm()
+        if self.hw.slm is not None:
+            self.hw.init_slm()
 
     def close(self) -> None:
         if self.sim:  # the simulator's parts are the shaper's own; the station closes real ones
@@ -317,14 +369,24 @@ class PulseShaper(Instrument):
 
     # -- helpers -------------------------------------------------------------------------------
 
+    def _spectrometer(self) -> Any:
+        if self.hw.spec is None:
+            raise RuntimeError("no spectrometer connected")
+        return self.hw.spec
+
+    def _slm(self) -> Any:
+        if self.hw.slm is None:
+            raise RuntimeError("no SLM connected")
+        return self.hw.slm
+
     def _pixelmap(self) -> PixelMap:
-        if self.rig.pixelmap is None:
+        if self.hw.pixelmap is None:
             raise RuntimeError("no stripe map loaded: calibrate the shaper in the app first")
-        return self.rig.pixelmap
+        return self.hw.pixelmap
 
     def _calibrated(self) -> np.ndarray:
         """Stripes whose phase was measured on both masks (the rest use the factory model)."""
-        meta = self.rig.cal.meta if self.rig.cal is not None else {}
+        meta = self.hw.cal.meta if self.hw.cal is not None else {}
         if "measured_a" not in meta or "measured_b" not in meta:
             return np.zeros(N_PIXELS, dtype=bool)
         return np.asarray(meta["measured_a"], dtype=bool) & np.asarray(meta["measured_b"], dtype=bool)

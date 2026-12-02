@@ -110,14 +110,14 @@ def test_through_a_flex_station(qt, station):
         # an SLM change made in the app happens on the station's shaper
         win.sys.run("levels", lambda hw, ctx: hw.rig.set_levels(1234, 0))
         settle(qt, win)
-        assert (st.shaper.rig.levels_a == 1234).all()
+        assert (st.shaper.hw.levels_a == 1234).all()
         every_tab(qt, win)
         assert "ERROR" not in win.log_panel.toPlainText()
         clients = {c["client"] for c in found[0].describe()["clients"]}
         assert "Pulse shaper app" in clients
     finally:
         close(qt, win)
-    assert (st.shaper.rig.levels_a == 0).all()  # quitting with "Reset SLM" reached the station
+    assert (st.shaper.hw.levels_a == 0).all()  # quitting with "Reset SLM" reached the station
     found[0].close()
 
 
@@ -131,7 +131,7 @@ def test_during_a_run_changes_from_the_app_are_refused_and_shown(qt, station):
         found[0].request("leaseAcquire", holder="run-3", token="t", ttl=30)
         win.sys.run("levels", lambda hw, ctx: hw.rig.set_levels(999, 0))
         settle(qt, win)
-        assert not (st.shaper.rig.levels_a == 999).any()
+        assert not (st.shaper.hw.levels_a == 999).any()
         assert "in use by run-3" in win.log_panel.toPlainText()
         found[0].request("leaseRelease", token="t")
     finally:

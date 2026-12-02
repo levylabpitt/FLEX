@@ -5,10 +5,12 @@ queued and run one at a time; while idle it acquires live spectra and polls the 
 The GUI talks only to :class:`System` (main thread), which mirrors the instrument state
 and re-emits everything as Qt signals.
 
-The hardware thread works in one of two ways. On its own it opens the SLM and the
-spectrometer (or the simulator's). When FLEX runs this pulse shaper, it uses the
-station's shaper instead (:class:`~flex_pulse_shaper.station.StationRig`): the same
-operations, under the station's rules.
+The hardware thread always works on a shaper instrument, through a
+:class:`~flex_pulse_shaper.rig.Rig`. On its own it makes its own
+:class:`~flex_pulse_shaper.instrument.PulseShaper` and attaches the SLM and the
+spectrometer (or the simulator's) as they connect. When FLEX runs this pulse
+shaper, it uses the station's instead: the same operations, under the station's
+rules. Nothing above this module knows which one it has.
 """
 
 from __future__ import annotations
@@ -27,7 +29,8 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 from .. import paths
 from ..dualmask import PixelMap, StripeCalibration
-from ..rig import Cancelled, Context, Rig, connect_slm, connect_spectrometer
+from ..hardware import connect_slm, connect_spectrometer
+from ..rig import Cancelled, Context, Rig
 
 log = logging.getLogger("flex_pulse_shaper")
 
@@ -56,10 +59,18 @@ class HardwareThread(QThread):
     def __init__(self, sim: bool, station: tuple | None = None):
         super().__init__()
         self.sim = sim
-        #: (RemoteStation, shaper name) when FLEX holds the instruments; used on this thread only
+        #: (RemoteStation, shaper name) when FLEX holds the instruments
         self.station = station
         self.world = None
-        self.rig = Rig()
+        if station is not None:  # the station's shaper
+            remote, name = station
+            self.shaper = remote.instruments[name]
+        else:  # our own; its parts are connected below, one at a time
+            from ..instrument import PulseShaper
+
+            self.shaper = PulseShaper("shaper", sim=sim)
+        #: the app's view of the shaper: the same in both cases
+        self.rig = Rig(self.shaper)
         self._q: queue.Queue[Job] = queue.Queue()
         self._stop = False
         self._cancel = False
@@ -83,7 +94,7 @@ class HardwareThread(QThread):
 
     def run(self) -> None:
         while not self._stop:
-            live = self.live and self.rig.spec is not None
+            live = self.live and self.rig.has_spectrometer
             try:
                 job = self._q.get(timeout=0.0 if live else 0.05)
             except queue.Empty:
@@ -115,17 +126,23 @@ class HardwareThread(QThread):
             result, err = None, f"{type(e).__name__}: {e}"
             log.debug(traceback.format_exc())
         self.job_finished.emit(job.id, result, err)
-        self.emit_state()
+        self._sync()
 
     def _poll(self) -> None:
-        if self.rig.slm is None or time.monotonic() - self._last_poll < 5:
+        """Every few seconds: temperatures, and the levels anyone else (a run) has set."""
+        if time.monotonic() - self._last_poll < 5:
             return
         self._last_poll = time.monotonic()
+        self._sync()
+
+    def _sync(self) -> None:
         try:
-            self._temps = (self.rig.slm.temperature("A"), self.rig.slm.temperature("B"))
-            self.emit_state()
+            st = self.rig.sync()
+            if st["temperatures"]:
+                self._temps = tuple(st["temperatures"])
         except Exception as e:
             self._fail("slm", e)
+        self.emit_state()
 
     def _fail(self, which: str, e: Exception) -> None:
         msg = f"{type(e).__name__}: {e}"
@@ -135,11 +152,11 @@ class HardwareThread(QThread):
             self.emit_state()
 
     def emit_state(self) -> None:
-        r = self.rig
+        r, shaper = self.rig, self.rig.state(fresh=False)
         st = {
             "sim": self.sim,
-            "spec": r.spec is not None,
-            "slm": r.slm is not None,
+            "spec": r.has_spectrometer,
+            "slm": r.has_slm,
             "spec_error": self._error["spec"],
             "slm_error": self._error["slm"],
             "levels_a": r.levels_a.copy(),
@@ -149,15 +166,17 @@ class HardwareThread(QThread):
             "live": self.live,
             "station": self.station[1] if self.station else None,
         }
-        if r.spec is not None:
-            wl = r.wavelength
-            st.update(spec_info=dict(serial=getattr(r.spec, "serial", None), wl_min=float(wl.min()),
-                                     wl_max=float(wl.max()), exposure_ms=r.spec.exposure_ms))
-        if r.slm is not None:
-            st.update(slm_info=dict(guid=r.slm.guid))
+        if r.has_spectrometer:
+            lo, hi = shaper["wavelength_range"]
+            st.update(spec_info=dict(serial=shaper["serial"], wl_min=lo, wl_max=hi,
+                                     exposure_ms=shaper["exposure_ms"]))
+        if r.has_slm:
+            st.update(slm_info=dict(guid=shaper["guid"]))
         self.state.emit(st)
 
-    # -- connection jobs (run on this thread) ---------------------------------------
+    # -- connecting the parts (run on this thread) -----------------------------------
+    # On our own we open the hardware and attach it to our shaper. Through a station
+    # there is nothing to open: the station holds both parts, and nothing is reset.
 
     def _world(self):
         if self.world is None:
@@ -167,74 +186,47 @@ class HardwareThread(QThread):
 
     def connect_spec(self, exposure_ms: float) -> dict:
         try:
-            return self._connect_spec(exposure_ms)
+            if self.station is None:
+                spec = connect_spectrometer(self._world() if self.sim else None, exposure_ms)
+                self.shaper.attach(spectrometer=spec)
+                self.rig.refresh()
+            self._error["spec"] = ""
+            return {"serial": self.rig.state()["serial"]}
         except Exception as e:
             self._error["spec"] = f"{type(e).__name__}: {e}"
             raise
 
-    def _attach_station(self) -> None:
-        """Use the station's shaper for both instruments (once)."""
-        from ..station import StationRig
-
-        if not isinstance(self.rig, StationRig):
-            station, name = self.station
-            self.rig = StationRig(station.instruments[name])
-
-    def _connect_spec(self, exposure_ms: float) -> dict:
-        if self.station is not None:
-            self._attach_station()
-            self._error["spec"] = ""
-            return {"serial": self.rig.spec.serial}
-        spec = connect_spectrometer(self._world() if self.sim else None, exposure_ms)
-        self.rig.spec = spec
-        self.rig._bins_key = None
-        self._error["spec"] = ""
-        return {"serial": getattr(spec, "serial", None)}
-
     def disconnect_spec(self) -> None:
-        if self.station is not None:  # the station keeps the spectrometer; nothing to release
+        if self.station is not None:
             return
-        if self.rig.spec is not None:
-            try:
-                self.rig.spec.close()
-            finally:
-                self.rig.spec = None
+        spec = self.shaper.components.get("spectrometer")
+        self.shaper.attach(spectrometer=None)
+        self.rig.refresh()
+        if spec is not None:
+            spec.close()
 
     def connect_slm(self, initialize: bool) -> dict:
         try:
-            return self._connect_slm(initialize)
+            if self.station is None:
+                slm = connect_slm(self._world() if self.sim else None, initialize=initialize)
+                self.shaper.attach(slm=slm, initialize=initialize)
+                self.rig.refresh()
+            self._error["slm"] = ""
+            self._last_poll = 0
+            st = self.rig.state()
+            return {**(st["version"] or {}), "guid": st["guid"]}
         except Exception as e:
             self._error["slm"] = f"{type(e).__name__}: {e}"
             raise
 
-    def _connect_slm(self, initialize: bool) -> dict:
-        if self.station is not None:  # never reset what the station's SLM is showing
-            self._attach_station()
-            self._error["slm"] = ""
-            self._last_poll = 0
-            return {**self.rig.slm.version(), "guid": self.rig.slm.guid}
-        slm = connect_slm(self._world() if self.sim else None, initialize=initialize)
-        self.rig.slm = slm
-        if initialize:
-            self.rig.levels_a[:] = 0
-            self.rig.levels_b[:] = 0
-            self.rig.high = {"A": False, "B": False}
-        else:  # unknown pattern on the device; mirror what we can read
-            self.rig.high = {m: slm.is_high_voltage(m) for m in "AB"}
-        self._error["slm"] = ""
-        self._last_poll = 0
-        info = dict(slm.version())
-        info["guid"] = slm.guid
-        return info
-
     def disconnect_slm(self) -> None:
-        if self.station is not None:  # the station keeps the SLM; nothing to release
+        if self.station is not None:
             return
-        if self.rig.slm is not None:
-            try:
-                self.rig.slm.close()
-            finally:
-                self.rig.slm = None
+        slm = self.shaper.components.get("slm")
+        self.shaper.attach(slm=None)
+        self.rig.refresh()
+        if slm is not None:
+            slm.close()
 
 
 class System(QObject):
@@ -346,7 +338,7 @@ class System(QObject):
 
     def set_exposure(self, ms: float) -> None:
         def fn(hw, ctx):
-            hw.rig.spec.exposure_ms = ms
+            hw.rig.exposure_ms = ms
         self.run("Set exposure", fn, quiet=True)
 
     # -- calibration ----------------------------------------------------------------------
@@ -414,7 +406,7 @@ class System(QObject):
 
     def shutdown(self, reset_slm: bool) -> None:
         def fn(hw, ctx):
-            if hw.rig.slm is not None and reset_slm:
+            if hw.rig.has_slm and reset_slm:
                 hw.rig.init_slm()
             hw.disconnect_slm()
             hw.disconnect_spec()

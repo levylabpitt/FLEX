@@ -172,8 +172,7 @@ def phase_calibration(rig: Rig, ctx: Context, mode: str = "LO", step: float = 0.
     fac_hi = PhaseCalibration.from_factory("HI")
     fcurve = {"A": fac.phi_a, "B": fac.phi_b}
     eps633 = {"A": fac_hi.phi_b[-1], "B": fac_hi.phi_a[-1]}
-    slm = rig.slm
-    temps0 = (slm.temperature("A"), slm.temperature("B"))
+    temps0 = rig.temperatures()
     raw = {}
     for mi, mask in enumerate("AB"):
         other = "B" if mask == "A" else "A"
@@ -210,7 +209,7 @@ def phase_calibration(rig: Rig, ctx: Context, mode: str = "LO", step: float = 0.
             R.append(rs[k - 1] * (1 - w) + rs[k] * w)
         raw[mask] = (levels, np.array(data), np.array(R), rs.mean(0))
         rig.set_mode(other, mode == "HI")
-    temps1 = (slm.temperature("A"), slm.temperature("B"))
+    temps1 = rig.temperatures()
     rig.set_levels(0, 0)
 
     ctx.progress(0.99, "fitting stripes")

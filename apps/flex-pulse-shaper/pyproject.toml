@@ -6,12 +6,10 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
-    "flex-core",
+    "flex-core[gui]",
     "flex-drivers",
     "numpy>=1.26",
     "matplotlib>=3.8",
-    "pyqtgraph>=0.14.0",
-    "pyside6-essentials>=6.12",
 ]
 
 # the desktop app, without a console window

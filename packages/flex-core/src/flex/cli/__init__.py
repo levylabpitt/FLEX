@@ -37,6 +37,29 @@ def drivers():
     console.print(table)
 
 
+@app.command()
+def apps(
+    open_app: str = typer.Option("", "--open", help="Start this app"),
+    config: str = typer.Option(None, help="Config file the app should use (default: the active one)"),
+):
+    """List the installed FLEX apps, or start one with --open."""
+    from flex import components
+
+    if open_app:
+        components.launch_app(open_app, config)
+        console.print(f"Started {open_app}.")
+        return
+    found = components.apps()
+    if not found:
+        console.print("No apps installed. An app is a package in apps/, e.g. "
+                      "pip install -e apps/flex-pulse-shaper")
+        return
+    table = Table("App", "Title", "Description")
+    for name, info in sorted(found.items()):
+        table.add_row(name, info["title"], info["description"])
+    console.print(table)
+
+
 # -- config -------------------------------------------------------------------
 
 
@@ -447,12 +470,13 @@ def tray(
 def shortcuts(
     remove: bool = typer.Option(False, "--remove", help="Delete the shortcuts instead"),
     desktop: bool = typer.Option(True, "--desktop/--no-desktop", help="Also put one on the Desktop"),
+    app_name: str = typer.Option("", "--app", help="An installed app (see `flex apps`) instead of FLEX"),
 ):
-    """Create Start Menu and Desktop shortcuts that start the FLEX app (Windows)."""
+    """Create Start Menu and Desktop shortcuts that start FLEX, or an app (Windows)."""
     from flex import shortcuts as links
 
     try:
-        done = links.remove() if remove else links.create(desktop=desktop)
+        done = links.remove(app=app_name) if remove else links.create(desktop=desktop, app=app_name)
     except Exception as e:
         console.print(f"[red]{e}[/]")
         raise typer.Exit(1) from None

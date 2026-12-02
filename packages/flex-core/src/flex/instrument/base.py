@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Callable
-from typing import Any
+from typing import Any, ClassVar
 
 from flex.instrument import rules
 from flex.instrument.parameter import Enum, Numbers, Parameter
@@ -13,7 +13,27 @@ from flex.log import get_logger
 
 class Instrument:
     """Base for every driver: name, log, parameters, limits, safe state, snapshot.
-    Subclasses in ``flex.protocols`` add the connection."""
+    Subclasses in ``flex.protocols`` add the connection.
+
+    A *composite* instrument is built from other instruments instead of a
+    connection, for example a pulse shaper from an SLM and a spectrometer. It
+    declares the parts it needs in :attr:`uses`, receives them as keyword
+    arguments, and registers them with :meth:`use`::
+
+        class PulseShaper(Instrument):
+            uses = {"slm": JenoptikSLM, "spectrometer": ASEQSpectrometer}
+
+            def __init__(self, name="shaper", *, slm, spectrometer):
+                super().__init__(name)
+                self.use(slm=slm, spectrometer=spectrometer)
+
+    In a station the parts come from flex.toml (``uses = {slm = "slm", ...}``)
+    and belong to the composite: other clients can read them but not change
+    them, and the composite is made safe before them.
+    """
+
+    #: Parts a composite instrument is built from: ``{slot: required type or None}``.
+    uses: ClassVar[dict[str, type | None]] = {}
 
     def __init__(self, name: str, *, metadata: dict[str, Any] | None = None):
         self.name = name
@@ -21,7 +41,38 @@ class Instrument:
         self.log = get_logger(f"inst.{name}")
         self.parameters: dict[str, Parameter] = {}
         self.events = None  # EventBus, attached by Station/Experiment
+        #: the instruments this one is built from, by slot (see :meth:`use`)
+        self.components: dict[str, Instrument] = {}
         self._safe_steps: list[tuple[str, Any]] = []  # from flex.toml, see apply_safe
+
+    @classmethod
+    def simulated(cls, name: str, **options: Any) -> Instrument:
+        """A stand-in for this instrument with no hardware, for ``simulate = true``.
+
+        The default is a generic :class:`~flex.instrument.SimulatedInstrument`.
+        A driver or app that can do better (parameters with the real names, a
+        model of the physics) overrides this. A composite builds its parts
+        itself here: ``uses`` does not apply to a simulated composite.
+        """
+        from flex.instrument.simulated import SimulatedInstrument
+
+        return SimulatedInstrument(name)
+
+    def use(self, **components: Instrument) -> None:
+        """Register the instruments this one is built from, checked against :attr:`uses`."""
+        declared = type(self).uses
+        unknown = set(components) - set(declared) if declared else set()
+        if unknown:
+            raise TypeError(f"{type(self).__name__} uses no part named {', '.join(sorted(unknown))}")
+        missing = set(declared) - set(components)
+        if missing:
+            raise TypeError(f"{type(self).__name__} needs {', '.join(sorted(missing))}")
+        for slot, part in components.items():
+            wanted = declared.get(slot)
+            if wanted is not None and not isinstance(part, wanted):
+                raise TypeError(f"{type(self).__name__}.{slot} must be a {wanted.__name__}, "
+                                f"got {type(part).__name__}")
+        self.components = dict(components)
 
     # -- connection interface (protocol classes override what they support) --
 
@@ -225,4 +276,4 @@ class Instrument:
 #: (a raw command would pass under every limit declared on the driver's methods).
 _FRAMEWORK = (
     frozenset(name for name in vars(Instrument) if not name.startswith("_")) - {"idn"}
-) | {"call", "query", "write", "read", "add_sim_parameter"}
+) | {"call", "query", "write", "read", "add_sim_parameter", "use", "simulated"}

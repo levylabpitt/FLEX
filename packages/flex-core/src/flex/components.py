@@ -6,11 +6,20 @@ actual class. Each group has a fixed list of registries — ``{name:
 "module:Class"}`` dicts exported by flex-core itself or by an optional
 package (flex-drivers, flex-nextcloud, flex-asana). A registry whose
 package isn't installed is simply skipped.
+
+Packages outside this repository, and the apps in ``apps/``, add to a group
+through a standard Python entry point in their ``pyproject.toml``::
+
+    [project.entry-points."flex.drivers"]
+    pulse_shaper = "flex_pulse_shaper.instrument:PulseShaper"
+
+An installed app also announces itself in ``flex.apps`` (see :func:`apps`).
 """
 
 from __future__ import annotations
 
 from importlib import import_module
+from importlib.metadata import entry_points
 from typing import Any
 
 #: Component group -> registry references, in resolution order.
@@ -36,7 +45,8 @@ class ComponentError(RuntimeError):
 
 def available(group: str) -> dict[str, str]:
     """Return {name: dotted ref} for every component in ``group`` whose
-    providing package is installed."""
+    providing package is installed: the fixed registries, then entry points
+    (``flex.<group>``), which never replace a registered name."""
     result: dict[str, str] = {}
     for ref in _REGISTRIES.get(group, []):
         try:
@@ -44,7 +54,44 @@ def available(group: str) -> dict[str, str]:
         except ComponentError:
             continue  # providing package not installed
         result.update(registry)
+    for ep in entry_points(group=f"flex.{group}"):
+        result.setdefault(ep.name, ep.value)
     return result
+
+
+def apps() -> dict[str, dict[str, str]]:
+    """Installed FLEX apps: ``{name: {"title", "description", "module"}}``. An app
+    declares itself with a ``flex.apps`` entry point naming such a dict; it is
+    started as ``python -m <module>``. One that cannot be loaded is left out."""
+    found: dict[str, dict[str, str]] = {}
+    for ep in entry_points(group="flex.apps"):
+        try:
+            info = dict(ep.load())
+        except Exception:
+            continue
+        if info.get("module"):
+            found[ep.name] = {"title": info.get("title", ep.name),
+                              "description": info.get("description", ""), "module": info["module"]}
+    return found
+
+
+def launch_app(name: str, config: str | None = None):
+    """Start an installed app in its own process, without a console window; ``config``
+    is passed on as ``FLEX_CONFIG`` so it finds the same station and data folders."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    info = apps().get(name)
+    if info is None:
+        raise ComponentError(f"No app '{name}' (installed: {', '.join(sorted(apps())) or 'none'})")
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    exe = str(pythonw) if pythonw.exists() else sys.executable
+    env = {**os.environ, **({"FLEX_CONFIG": str(config)} if config else {})}
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    return subprocess.Popen([exe, "-m", info["module"]], env=env, creationflags=flags,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def resolve(group: str, name: str) -> Any:

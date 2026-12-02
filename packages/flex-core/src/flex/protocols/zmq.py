@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import threading
 from typing import Any
 
 import zmq
@@ -45,6 +46,8 @@ class ZMQInstrument(Instrument):
         self._context = zmq.Context.instance()
         self._socket: zmq.Socket | None = None
         self._ids = itertools.count(1)
+        # a REQ socket answers one request at a time: callers on several threads take turns
+        self._lock = threading.RLock()
         self._connect()
         if connect_check:
             try:
@@ -74,22 +77,23 @@ class ZMQInstrument(Instrument):
         payload = json.dumps(request)
         self.log.debug("-> %s", payload)
 
-        if self._socket is None:
-            self._connect()
-        try:
-            self._socket.send_string(payload)
-            wait_ms = int((timeout if timeout is not None else self._timeout) * 1000)
-            if not self._socket.poll(wait_ms, zmq.POLLIN):
-                raise TimeoutError
-            raw = self._socket.recv_string()
-        except BaseException as e:  # an unanswered request leaves a REQ socket unusable, Ctrl-C included
-            self._reset()
-            if isinstance(e, TimeoutError):
-                raise TimeoutError(
-                    f"{self.name} ({self._address}) did not answer '{method}' within "
-                    f"{timeout if timeout is not None else self._timeout}s"
-                ) from None
-            raise
+        with self._lock:
+            if self._socket is None:
+                self._connect()
+            try:
+                self._socket.send_string(payload)
+                wait_ms = int((timeout if timeout is not None else self._timeout) * 1000)
+                if not self._socket.poll(wait_ms, zmq.POLLIN):
+                    raise TimeoutError
+                raw = self._socket.recv_string()
+            except BaseException as e:  # an unanswered request leaves a REQ socket unusable, Ctrl-C included
+                self._reset()
+                if isinstance(e, TimeoutError):
+                    raise TimeoutError(
+                        f"{self.name} ({self._address}) did not answer '{method}' within "
+                        f"{timeout if timeout is not None else self._timeout}s"
+                    ) from None
+                raise
 
         self.log.debug("<- %s", raw)
         response = json.loads(raw)
@@ -122,10 +126,11 @@ class ZMQInstrument(Instrument):
         return self.call("HELP", {"command": command} if command else None)
 
     def close(self) -> None:
-        if self._socket is not None:
-            self.log.info("Closing %s", self._address)
-            self._socket.close(linger=0)
-            self._socket = None
+        with self._lock:  # not in the middle of another thread's request
+            if self._socket is not None:
+                self.log.info("Closing %s", self._address)
+                self._socket.close(linger=0)
+                self._socket = None
 
     # -- internals ---------------------------------------------------------
 

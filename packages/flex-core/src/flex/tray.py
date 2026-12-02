@@ -195,9 +195,22 @@ def run(port: int = DASHBOARD_PORT, *, hidden: bool = False, config: str | None 
         if window is not None:
             window.destroy()
 
+    from flex import components
+
+    def start_app(name: str):
+        def start():
+            try:
+                components.launch_app(name, host.config_path)
+            except Exception as e:
+                host.log.error("Could not start %s: %s", name, e)
+        return start
+
+    installed = components.apps()
+    app_items = [pystray.MenuItem(info["title"], start_app(name)) for name, info in installed.items()]
     menu = pystray.Menu(
         pystray.MenuItem("Open FLEX", open_app, default=True),
         pystray.MenuItem("Open in browser", lambda: webbrowser.open(url)),
+        *([pystray.Menu.SEPARATOR, *app_items] if app_items else []),
         pystray.MenuItem(lambda item: _summary(host.status()), None, enabled=False),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Restart station", in_background(host.restart)),

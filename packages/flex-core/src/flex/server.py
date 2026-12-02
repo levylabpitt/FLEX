@@ -9,7 +9,7 @@ Station methods
 Instrument methods
     ``get`` / ``set`` (parameters) and ``call`` (the driver's operations)
 
-Four rules hold for every request, whoever sends it:
+Five rules hold for every request, whoever sends it:
 
 1. **Access.** Without ``[server] token`` the server listens on this PC only.
    With one it listens on the network and every request except ``ACK`` must
@@ -23,6 +23,10 @@ Four rules hold for every request, whoever sends it:
    from anyone else are refused; reads stay open. A lease that ends badly
    (the run failed, was aborted, or stopped renewing) puts every instrument
    in its safe state. ``safe`` itself is never refused: it is the stop button.
+5. **Composites own their parts.** An instrument that is part of a composite
+   (``uses`` in flex.toml) can be read by anyone but only changed through the
+   composite. A composite and its parts share one worker, so the composite's
+   multi-step operations are never interleaved with other commands to them.
 
 Events are published as ``[event, json]`` with a sequence number:
 ``parameter.update``, ``instrument.call`` (every write made through ``call``)
@@ -112,6 +116,7 @@ class StationServer:
         self._seq = itertools.count()
         self._running = False
         self._thread: threading.Thread | None = None
+        #: instrument -> its worker (thread, queue); a composite and its parts share one
         self._workers: dict[str, tuple[threading.Thread, queue.Queue]] = {}
         # worker threads nudge the main loop through an inproc socket, so
         # replies and events flush immediately instead of on the next poll tick
@@ -128,11 +133,15 @@ class StationServer:
     def start(self) -> None:
         """Serve on a background thread."""
         self._running = True
-        for name in self.station.instruments:
-            q: queue.Queue = queue.Queue()
-            worker = threading.Thread(target=self._work, args=(name, q), daemon=True)
-            worker.start()
-            self._workers[name] = (worker, q)
+        for name in self.station.order():
+            top = self.station.owner(name) or name
+            if top not in self._workers:
+                q: queue.Queue = queue.Queue()
+                worker = threading.Thread(target=self._work, args=(q,), daemon=True,
+                                          name=f"flex-{top}")
+                worker.start()
+                self._workers[top] = (worker, q)
+            self._workers[name] = self._workers[top]
         self._schedulers = [
             threading.Thread(target=self._schedule, args=(name, params, interval), daemon=True)
             for name, (params, interval) in self.monitor.items()
@@ -150,9 +159,10 @@ class StationServer:
         self._running = False
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join(timeout=2)
-        for _worker, q in self._workers.values():
+        workers = {id(w): w for w in self._workers.values()}.values()
+        for _worker, q in workers:
             q.put(None)
-        for worker, _q in self._workers.values():
+        for worker, _q in workers:
             worker.join(timeout=2)
         for t in self._schedulers:
             t.join(timeout=2)
@@ -280,6 +290,10 @@ class StationServer:
             reading = rules.is_read(inst, operation)
         else:
             reading = method == "get"
+        if not reading:
+            owner = self.station.owner(name)
+            if owner:
+                return -32003, f"{name} is part of {owner}: change it through {owner}"
         lease = self._lease_now()
         if lease and not reading and params.get("lease") != lease["token"]:
             return -32002, f"{name} is in use by {lease['holder']}"
@@ -298,9 +312,11 @@ class StationServer:
         return self._lease
 
     def _make_safe(self, only: str | None = None) -> list[str]:
-        names = [only] if only else list(self._workers)
+        """Queue the safe state: a composite before its parts, which share its worker,
+        so they are made safe in that order."""
+        names = self.station.parts(only) if only else self.station.order()
         for name in names:
-            self._workers[name][1].put((_SAFE, None))
+            self._workers[name][1].put((_SAFE, name))
         return names
 
     def _station_method(self, method: str, params: dict) -> Any:
@@ -337,12 +353,16 @@ class StationServer:
 
     def _describe(self, methods: bool = False) -> dict:
         instruments = {}
+        names = {id(inst): n for n, inst in self.station.instruments.items()}
         for name, inst in self.station.instruments.items():
             instruments[name] = {
                 "class": f"{type(inst).__module__}.{type(inst).__qualname__}",
                 "address": inst.address,
                 "parameters": {p.name: p.describe() for p in inst.parameters.values()},
                 **({"methods": inst.methods()} if methods else {}),
+                # parts made by the composite itself (simulated) are not station instruments
+                "uses": {slot: names.get(id(part)) for slot, part in inst.components.items()},
+                "part_of": self.station.owner(name),
             }
         self._forget_clients(time.time())
         merged: dict[tuple[str, str], dict[str, Any]] = {}  # one row per PC and label
@@ -359,23 +379,27 @@ class StationServer:
 
     # -- instrument workers --------------------------------------------------
 
-    def _work(self, name: str, q: queue.Queue) -> None:
-        inst = self.station.instruments[name]
+    def _work(self, q: queue.Queue) -> None:
+        """One worker: commands for its instruments, one at a time, in the order received."""
         while True:
             item = q.get()
             if item is None:
                 return
             if item[0] is _POLL:
+                _, name, param = item
+                inst = self.station.instruments[name]
                 try:
-                    parameter = inst.parameters[item[1]]
+                    parameter = inst.parameters[param]
                     value = parameter.get()  # also emits parameter.update, for live views
                     # only these timed reads are stored: one row per interval, whatever
                     # scripts and clients read or set in between
                     self._monitor_log.record(parameter.full_name, value, time.time(), parameter.unit)
                 except Exception as e:
-                    self.log.warning("Monitor read %s.%s failed: %s", name, item[1], e)
+                    self.log.warning("Monitor read %s.%s failed: %s", name, param, e)
                 continue
             if item[0] is _SAFE:
+                name = item[1]
+                inst = self.station.instruments[name]
                 error = None
                 try:
                     inst.make_safe()
@@ -387,6 +411,8 @@ class StationServer:
             identity, request = item
             req_id = request.get("id")
             params = request.get("params") or {}
+            name = params["instrument"]
+            inst = self.station.instruments[name]
             try:
                 method = request["method"]
                 if method == "get":
@@ -424,7 +450,7 @@ class StationServer:
         while self._running:
             if time.monotonic() >= next_due:
                 for p in params:
-                    q.put((_POLL, p))
+                    q.put((_POLL, name, p))
                 next_due = time.monotonic() + interval
             time.sleep(min(0.05, interval / 4))
 

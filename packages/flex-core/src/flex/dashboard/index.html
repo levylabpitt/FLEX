@@ -432,7 +432,13 @@ async function stationTab() {
   const failed = Object.entries(s.failed || {}).map(([name, why]) =>
     `<div class="card bad"><div class="card-head"><h2>${esc(name)}</h2><span class="pill bad">failed to load</span></div>
       <p class="empty" style="text-align:left">${esc(why)}</p></div>`).join("");
-  const cards = Object.entries(s.instruments).map(([name, inst]) => instrumentCard(s.address, name, inst)).join("");
+  // composites first, each followed by its parts
+  const names = Object.keys(s.instruments), placed = new Set(), order = [];
+  const place = (n) => { if (placed.has(n) || !s.instruments[n]) return; placed.add(n); order.push(n);
+    Object.values(s.instruments[n].uses || {}).forEach(place); };
+  names.filter(n => !s.instruments[n].part_of).forEach(place);
+  names.forEach(place);
+  const cards = order.map((name) => instrumentCard(s.address, name, s.instruments[name])).join("");
   const safe = `<button class="btn danger" title="Put every instrument in its safe state. Works during a run."
       onclick="makeSafe(this,'${esc(s.address)}')">${icon("shield")}Make safe</button>`;
   $("#main").innerHTML =
@@ -470,15 +476,20 @@ function renderStationMeta(s) {
 const range = (l) => !l ? "" : l.one_of ? l.one_of.join(" | ") : `${l.min ?? "−∞"} … ${l.max ?? "∞"}`;
 
 function instrumentCard(address, name, inst) {
-  const rows = Object.entries(inst.parameters).map(([pname, meta], pi) => paramRow(address, name, pname, meta, pi)).join("");
+  const owned = inst.part_of;  // a part of a composite: read here, changed through the composite
+  const rows = Object.entries(inst.parameters).map(([pname, meta], pi) =>
+    paramRow(address, name, pname, owned ? { ...meta, settable: false } : meta, pi)).join("");
+  const parts = Object.entries(inst.uses || {}).map(([slot, part]) => part ? `${esc(slot)}: ${esc(part)}` : `${esc(slot)}: built in`);
   const ops = Object.entries(inst.methods || {}).filter(([op]) => op !== "idn" && op !== "add_sim_parameter");
   const opsHtml = !ops.length ? "" : `<details class="ops"><summary>${ops.length} operations</summary>${ops.map(([, op]) => `
     <div class="op"><span class="sig">${esc(op.signature)}</span>
       <span>${op.read ? '<span class="pill">read</span>' : '<span class="pill busy">write</span>'}</span>
       ${Object.keys(op.limits || {}).length ? `<span class="doc range">${Object.entries(op.limits).map(([a, l]) => `${esc(a)}: ${esc(range(l))}`).join("   ")}</span>` : ""}
       ${op.doc ? `<span class="doc">${esc(op.doc.split("\n\n")[0])}</span>` : ""}</div>`).join("")}</details>`;
-  return `<div class="card"><div class="card-head"><h2>${esc(name)}</h2>
-      <span class="meta"><span class="pill">${esc(inst.class.split(".").pop())}</span><span class="mono">${esc(inst.address || "")}</span></span></div>
+  return `<div class="card"${owned ? ' style="margin-left:22px"' : ""}><div class="card-head"><h2>${esc(name)}</h2>
+      <span class="meta">${owned ? `<span class="pill" title="Changed only through ${esc(owned)}">part of ${esc(owned)}</span>` : ""}
+        ${parts.length ? `<span class="pill busy" title="Built from these instruments">${parts.join(" · ")}</span>` : ""}
+        <span class="pill">${esc(inst.class.split(".").pop())}</span><span class="mono">${esc(inst.address || "")}</span></span></div>
     ${rows ? `<table><thead><tr><th>Parameter</th><th>Value</th><th>Unit</th><th>Limits</th><th class="right">Set / read</th></tr></thead><tbody>${rows}</tbody></table>`
            : '<p class="empty">No parameters. Use its operations from a script.</p>'}${opsHtml}</div>`;
 }

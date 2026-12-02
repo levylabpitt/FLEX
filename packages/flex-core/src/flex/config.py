@@ -105,20 +105,37 @@ class InstrumentConfig(_Section):
     limits: dict[str, Any] = Field(default_factory=dict)
     #: the safe state: {"parameter": value} or {"method": [arguments]}, applied in order
     safe: dict[str, Any] = Field(default_factory=dict)
+    #: a composite's parts: {slot: name of another [instruments.*] entry}
+    uses: dict[str, str] = Field(default_factory=dict)
 
-    def build(self, name: str):
-        """Instantiate this entry: the driver class, or — with
-        ``simulate = true`` — a :class:`SimulatedInstrument` stand-in, so a
-        whole config can dry-run without hardware."""
+    def build(self, name: str, parts: dict[str, Any] | None = None):
+        """Instantiate this entry. ``parts``: the built instruments named in ``uses``.
+
+        With ``simulate = true`` the driver's own stand-in is built
+        (:meth:`~flex.instrument.Instrument.simulated`), or a generic one when
+        there is no driver, so a whole config can dry-run without hardware.
+        """
         if self.simulate:
-            from flex.instrument.simulated import SimulatedInstrument
+            if not self.driver:
+                from flex.instrument.simulated import SimulatedInstrument
 
-            return SimulatedInstrument(name)
-        if not self.driver:
-            raise ValueError(f"Instrument '{name}' has no driver (and simulate is off)")
-        cls = components.resolve_driver(self.driver)
-        args = (self.address,) if self.address else ()
-        instrument = cls(name, *args, **self.options())
+                return SimulatedInstrument(name)
+            instrument = components.resolve_driver(self.driver).simulated(name, **self.options())
+        else:
+            if not self.driver:
+                raise ValueError(f"Instrument '{name}' has no driver (and simulate is off)")
+            cls = components.resolve_driver(self.driver)
+            args = (self.address,) if self.address else ()
+            given = parts or {}
+            if cls.uses and set(given) != set(cls.uses):  # say so in flex.toml's terms
+                missing, extra = set(cls.uses) - set(given), set(given) - set(cls.uses)
+                raise ValueError(
+                    f"{cls.__name__} needs uses = {{{', '.join(f'{s} = ...' for s in cls.uses)}}}"
+                    + (f"; missing {', '.join(sorted(missing))}" if missing else "")
+                    + (f"; no part named {', '.join(sorted(extra))}" if extra else ""))
+            instrument = cls(name, *args, **self.options(), **given)
+            if given and not instrument.components:
+                instrument.use(**given)  # a composite that did not register its parts itself
         try:
             instrument.apply_limits(self.limits)
             instrument.apply_safe(self.safe)

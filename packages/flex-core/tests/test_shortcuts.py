@@ -45,3 +45,13 @@ def test_a_folder_with_spaces_and_quotes_is_fine(tmp_path):
     folder.mkdir()
     (link,) = shortcuts.create(into=[folder])
     assert link.exists()
+
+
+def test_an_app_gets_its_own_shortcut(tmp_path):
+    from flex.components import apps
+
+    if "pulse-shaper" not in apps():
+        pytest.skip("the pulse shaper app is not installed")
+    (link,) = shortcuts.create(into=[tmp_path], app="pulse-shaper")
+    assert link.name == "Pulse shaper.lnk" and _read(link)["arguments"] == "-m flex_pulse_shaper"
+    assert shortcuts.remove(into=[tmp_path], app="pulse-shaper") == [link]

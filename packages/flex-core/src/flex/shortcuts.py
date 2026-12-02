@@ -36,36 +36,50 @@ def folders(*, desktop: bool = True) -> list[Path]:
     return found
 
 
-def create(into: list[Path] | None = None, *, desktop: bool = True) -> list[Path]:
-    """Create (or replace) the shortcuts; returns the files written."""
+def create(into: list[Path] | None = None, *, desktop: bool = True, app: str = "") -> list[Path]:
+    """Create (or replace) the shortcuts; returns the files written. ``app``: an installed
+    FLEX app (see ``flex apps``) instead of FLEX itself."""
     _windows_only()
     pythonw = Path(sys.executable).with_name("pythonw.exe")
     if not pythonw.exists():
         raise FileNotFoundError(f"{pythonw} not found: this Python cannot start an app without a console")
+    name, args, about = NAME, "-m flex app", "FLEX: this PC's station, runner and dashboard"
+    if app:
+        from flex.components import ComponentError, apps
+
+        info = apps().get(app)
+        if info is None:
+            raise ComponentError(f"No app '{app}' (installed: {', '.join(sorted(apps())) or 'none'})")
+        name, args, about = info["title"], f"-m {info['module']}", info["description"] or info["title"]
     written = []
     for folder in into if into is not None else folders(desktop=desktop):
-        link = folder / f"{NAME}.lnk"
+        link = folder / f"{name}.lnk"
         script = (
             "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:FLEX_LNK); "
-            "$s.TargetPath = $env:FLEX_TARGET; $s.Arguments = '-m flex app'; "
+            "$s.TargetPath = $env:FLEX_TARGET; $s.Arguments = $env:FLEX_ARGS; "
             "$s.IconLocation = $env:FLEX_ICON; $s.WorkingDirectory = $env:USERPROFILE; "
-            "$s.Description = 'FLEX: this PC''s station, runner and dashboard'; $s.Save()"
+            "$s.Description = $env:FLEX_ABOUT; $s.Save()"
         )
-        # paths travel in the environment, so no quoting of user folders is needed
-        env = {**os.environ, "FLEX_LNK": str(link), "FLEX_TARGET": str(pythonw),
-               "FLEX_ICON": str(icon_path())}
+        # values travel in the environment, so nothing needs quoting for PowerShell
+        env = {**os.environ, "FLEX_LNK": str(link), "FLEX_TARGET": str(pythonw), "FLEX_ARGS": args,
+               "FLEX_ICON": str(icon_path()), "FLEX_ABOUT": about}
         subprocess.run(["powershell", "-NoProfile", "-Command", script], check=True, env=env,
                        capture_output=True, creationflags=_no_window())
         written.append(link)
     return written
 
 
-def remove(into: list[Path] | None = None) -> list[Path]:
+def remove(into: list[Path] | None = None, *, app: str = "") -> list[Path]:
     """Delete the shortcuts; returns the files removed."""
     _windows_only()
+    name = NAME
+    if app:
+        from flex.components import apps
+
+        name = apps().get(app, {}).get("title", app)
     removed = []
     for folder in into if into is not None else folders():
-        link = folder / f"{NAME}.lnk"
+        link = folder / f"{name}.lnk"
         if link.exists():
             link.unlink()
             removed.append(link)

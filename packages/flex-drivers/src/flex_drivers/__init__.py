@@ -11,6 +11,7 @@ CATALOG: dict[str, str] = {
     "newport.nf8742": "flex_drivers.newport.nf8742:NF8742",
     "ophir.nova": "flex_drivers.ophir.nova:OphirNova",
     "sphere.dscan": "flex_drivers.sphere.dscan:DScan",
+    "jenoptik.slm_s640d": "flex_drivers.jenoptik.slm:JenoptikSLM",
     **_LEVYLAB_CATALOG,
 }
 

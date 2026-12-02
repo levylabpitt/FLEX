@@ -154,6 +154,12 @@ What is safe usually depends on what the instrument is connected to, so
 most safe states are written per station in `flex.toml`. See
 [The station](station.md#safe-state).
 
+## Composite instruments and simulation
+
+A driver can be built from other instruments instead of a connection, and
+can offer a simulation of itself for `simulate = true`. Both are described in
+[Apps and composite instruments](apps.md).
+
 ## The driver catalog
 
 Drivers are grouped by vendor in `flex_drivers` (`aseq`, `colby`, `levylab`,
@@ -176,7 +182,8 @@ There are two ways to get a driver class:
 - Import it: `from flex_drivers.srs.sr7270 import SR7270`.
 - Name it in `flex.toml`: `driver = "srs.sr7270"`. `flex drivers` lists the
   available names. A driver from your own package is named by reference,
-  `driver = "my_drivers.acme:Acme4000"`, and does not need a catalog entry.
+  `driver = "my_drivers.acme:Acme4000"`, or given a short name with a
+  `flex.drivers` entry point in that package's `pyproject.toml`.
 
 The Newport and Ophir drivers need `flex-drivers[windows]` and the vendor's
 runtime. Both are loaded when the driver is constructed, not on import.

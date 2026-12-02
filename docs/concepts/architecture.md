@@ -67,6 +67,12 @@ are always installed together are modules of one package.
 | `flex-mcp` | MCP server and skill for AI agents | no |
 | `flex` | A metapackage that installs the three defaults | yes |
 
+Apps live in their own folder, `apps/`, apart from the framework: each is a
+composite instrument together with its desktop program, installed on its own
+(the first is `flex-pulse-shaper`). FLEX never imports an app; an app depends
+on FLEX and announces itself through entry points. See
+[Apps and composite instruments](apps.md).
+
 Optional dependencies are extras of `flex-core`: `[visa]`, `[serial]`,
 `[postgres]`, `[tdms]`, and `[app]` for the tray app and dashboard.
 `flex-drivers[windows]` adds pythonnet and pywin32 for the Newport and Ophir
@@ -118,11 +124,17 @@ These declarations live on the driver because that is where the knowledge
 is. They are checked inside the instrument object, so they hold however the
 method is reached. Details are in [Instruments & drivers](instruments.md).
 
+An instrument can also be *composite*: built from other instruments of the
+station rather than from a connection, such as a pulse shaper made of an SLM
+and a spectrometer. And every driver can offer a simulation of itself, which
+`simulate = true` in `flex.toml` puts in its place. Both are described in
+[Apps and composite instruments](apps.md).
+
 ## Layer 2: the station
 
 A *station* is the set of instruments listed in a PC's `flex.toml`, as live
 objects. `flex serve` hosts the station as a server. That is the one process
-that holds the connections, and four rules apply to every request it
+that holds the connections, and five rules apply to every request it
 receives:
 
 1. **Access.** By default it listens on this PC only. With `[server] token`
@@ -134,6 +146,8 @@ receives:
    Clients can call the driver's operations, never its raw transport.
 4. **Lease.** While a run is in progress it holds a lease on the station.
    Writes from anyone else are refused; reads are not.
+5. **Ownership.** The parts of a composite instrument can be read by anyone
+   but changed only through the composite, and they share its queue.
 
 The **runner** is part of the same process. It accepts a script that defines
 `run(station, **params)`, executes it in a subprocess, and keeps its source,
@@ -197,7 +211,10 @@ component:
 
 Registries that belong to optional packages are skipped when the package is
 not installed, and the error for a missing component names the package that
-provides it. There are no entry points and no import-time registration.
+provides it. Packages outside the framework, apps among them, add to a
+registry through a standard Python entry point (`flex.drivers`), and an app
+announces its program through another (`flex.apps`). Nothing registers itself
+on import.
 
 **Events.** A small synchronous publish/subscribe bus. Parameter reads and
 writes, and the experiment lifecycle, are published on it. Subscriber errors
@@ -268,7 +285,13 @@ record.
 
 **No plugin framework.** Registries are dictionaries, components are named
 in the configuration, and a private driver needs only a `"module:Class"`
-reference.
+reference. Entry points, Python's own mechanism, are used for the one thing a
+dictionary cannot do: finding installed apps.
+
+**Apps beside the framework, not inside it.** A setup with its own program
+(a pulse shaper, a microscope) is an app in `apps/`. It works without a
+station, and through one when FLEX runs it. The framework does not grow with
+each new setup.
 
 ## Known limits
 
@@ -276,8 +299,9 @@ reference.
   several stations. An instrument on another PC that speaks ZMQ can still be
   listed by its address.
 - Limits check single values. There is no limit on step size or ramp rate.
-- `simulate = true` replaces an instrument with a generic stand-in that does
-  not have the driver's operations, so it does not dry-run a real script.
+- `simulate = true` uses the driver's own simulation when it has one (the
+  pulse shaper does). Other drivers get a generic stand-in that does not have
+  their operations, so it does not dry-run a real script.
 - The token is a shared secret sent in clear over the lab network. It keeps
   out accidents and bystanders, not an attacker who can read the traffic.
 - Drivers do not define a safe state themselves. It is set per station in

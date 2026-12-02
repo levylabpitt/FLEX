@@ -53,10 +53,11 @@ address = "tcp://localhost:29170"
 |---|---|
 | `driver` | A catalog name (`"srs.sr7270"`) or a `"module:Class"` reference |
 | `address` | Passed to the driver after the instrument name |
+| `uses` | For a composite instrument, the instruments it is built from: `{slot = "instrument"}` |
 | `limits` | Station limits on parameters and method arguments |
 | `safe` | The instrument's safe state |
 | `log`, `log_interval` | Parameters the station server logs, and how often in seconds |
-| `simulate` | Replace the instrument with a `SimulatedInstrument` |
+| `simulate` | Replace the instrument with its driver's simulation (a generic stand-in if it has none) |
 | anything else | Passed to the driver's constructor as a keyword argument |
 
 `limits`, `safe` and `log` are described in [The station](station.md).

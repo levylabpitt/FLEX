@@ -67,6 +67,7 @@ nav:
       - Instruments & drivers: concepts/instruments.md
       - The station: concepts/station.md
       - AI agents: concepts/agents.md
+      - Apps and composite instruments: concepts/apps.md
       - Experiments & data: concepts/experiments.md
       - Configuration: concepts/configuration.md
       - Dashboard & CLI: concepts/dashboard.md

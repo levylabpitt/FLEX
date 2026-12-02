@@ -100,6 +100,15 @@ tell a server when a client leaves, so a client that has gone quiet stays
 listed until the ten minutes are up. The label is whatever the client sent
 and is not verified; the address is.
 
+### Composite instruments
+
+An instrument built from others (`uses = {...}` in `flex.toml`) owns them.
+Every client can read a part, but changing it is refused with
+"slm is part of shaper: change it through shaper". The composite and its
+parts are served by one worker, so the composite's operations are never
+interleaved with other commands to its parts. See
+[Apps and composite instruments](apps.md).
+
 ### Limits
 
 A driver declares limits in code. A station adds its own in `flex.toml`,
@@ -146,6 +155,9 @@ The station applies the safe state in three situations:
 - a run's lease expired, which means the runner or the run's process died;
 - someone asked for it: `station.safe()`, `flex safe`, or **Make safe** in
   the dashboard.
+
+A composite instrument is made safe before its parts, in the same queue, so
+it can stop them together (blank the SLM before anything else, for example).
 
 A request for the safe state is never refused, including during someone
 else's run. It queues behind the command the instrument is currently

@@ -95,7 +95,12 @@ Each layer uses only the ones below it.
 design and each layer in turn.
 
 Optional packages: `flex-nextcloud` (file storage), `flex-asana` (a task
-per experiment) and `flex-mcp` (AI agents, below). Optional dependencies are extras of `flex-core`: `[visa]`,
+per experiment) and `flex-mcp` (AI agents, below).
+
+Setups with their own program live in `apps/`, beside the framework. Each
+works on its own and through a station when FLEX runs it. The first is
+[the pulse shaper](apps/flex-pulse-shaper/README.md); see
+[Apps and composite instruments](docs/concepts/apps.md). Optional dependencies are extras of `flex-core`: `[visa]`,
 `[serial]`, `[postgres]`, `[tdms]`, `[app]`.
 
 ## Describing an experiment to an AI
@@ -150,6 +155,7 @@ old import paths and method names are still accepted. See
 | [Instruments & drivers](docs/concepts/instruments.md) | Drivers, parameters, limits |
 | [The station](docs/concepts/station.md) | The server, its rules, runs |
 | [AI agents](docs/concepts/agents.md) | The MCP server, the skill, approval |
+| [Apps](docs/concepts/apps.md) | Composite instruments, simulation, apps with their own program |
 | [Experiments & data](docs/concepts/experiments.md) | Records and data files |
 | [Configuration](docs/concepts/configuration.md) | `flex.toml` |
 | [CLI reference](docs/reference/cli.md) | Every `flex` command |

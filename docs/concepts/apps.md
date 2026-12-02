@@ -1,0 +1,187 @@
+# Apps and composite instruments
+
+Some setups are more than one instrument. A pulse shaper is an SLM and a
+spectrometer used together, with a calibration that ties them; a scanning
+microscope is a DAQ and a stage. Such a setup usually has its own desktop
+program as well. FLEX handles this with two ideas: the **composite instrument**,
+which makes the setup one instrument of the station, and the **app**, which
+packages it with its program.
+
+## Composite instruments
+
+A composite is a driver whose parts are other instruments of the same
+station instead of a connection:
+
+```toml
+[instruments.slm]
+driver = "jenoptik.slm_s640d"
+
+[instruments.spectrometer]
+driver = "aseq.spectrometer"
+
+[instruments.shaper]
+driver = "pulse_shaper"
+uses = { slm = "slm", spectrometer = "spectrometer" }
+```
+
+The class declares the parts it needs, receives them as keyword arguments,
+and registers them:
+
+```python
+class PulseShaper(Instrument):
+    uses = {"slm": SLM, "spectrometer": Spectrometer}
+
+    def __init__(self, name="shaper", *, slm, spectrometer):
+        super().__init__(name)
+        self.use(slm=slm, spectrometer=spectrometer)
+```
+
+The types in `uses` can be classes or `typing.Protocol` classes marked
+`@runtime_checkable`. A protocol names the methods a part must have rather
+than a model, so the composite works with any instrument that has them,
+including a simulator.
+
+The station treats a composite and its parts as one unit:
+
+| Rule | Why |
+|---|---|
+| Parts are built first and passed in. A composite whose part failed to load fails too, with the part's error. | Nothing half-built runs |
+| A part belongs to one composite. | Two owners would contradict each other |
+| Anyone can read a part. Only the composite may change it. | A composite's measurement assumes nobody moved its parts in between |
+| A composite and its parts share one worker in the station server. | Its multi-step operations are never interleaved with other commands to them |
+| The safe state runs on the composite first, then on its parts. | The composite knows how to stop its parts together |
+| Instruments close composites first. | Parts are still open while the composite shuts down |
+
+`describe` reports `uses` and `part_of` for every instrument. The dashboard
+shows each part under its composite, with its values but without setters.
+
+## Simulation
+
+Every driver can be replaced with a simulation by `simulate = true`:
+
+```toml
+[instruments.shaper]
+driver = "pulse_shaper"
+simulate = true
+```
+
+The station builds the driver's own simulation, `Driver.simulated(name, **options)`,
+when it has one, and a generic stand-in otherwise. A composite's simulation
+builds its parts itself, so `uses` is not needed when simulating: the pulse
+shaper's simulated SLM and spectrometer share one model of the optics, so
+that changing the SLM changes the spectrum the way it would on the bench.
+
+An app should always provide a simulation. It is what its tests run on, what
+a new user tries first, and what an AI agent's run is checked against before
+it reaches the hardware.
+
+## Apps
+
+An app is a package in the repository's `apps/` folder that brings together a
+composite instrument, its desktop program, and its procedures. The first one
+is `apps/flex-pulse-shaper`.
+
+### Layout
+
+```
+apps/flex-pulse-shaper/
+  pyproject.toml
+  README.md
+  src/flex_pulse_shaper/
+    __init__.py        APP: how FLEX lists and starts the program
+    __main__.py        python -m flex_pulse_shaper starts the program
+    instrument.py      the composite instrument
+    rig.py             the setup as plain Python: what the program and the routines use
+    station.py         the same interface, through a FLEX station
+    sim.py             the simulation
+    routines/          calibration and shaping procedures
+    gui/               the desktop program
+    paths.py           where it keeps calibrations and data
+    defaults/          calibration data shipped with the package
+  scripts/             command-line versions of the routines
+  tests/
+```
+
+Names follow the rest of FLEX: the folder and the package are
+`flex-<name>`, the Python module `flex_<name>`.
+
+### How FLEX finds an app
+
+The app declares itself in its `pyproject.toml` with two entry points:
+
+```toml
+[project.entry-points."flex.drivers"]
+pulse_shaper = "flex_pulse_shaper.instrument:PulseShaper"
+
+[project.entry-points."flex.apps"]
+pulse-shaper = "flex_pulse_shaper:APP"
+```
+
+Once installed, `driver = "pulse_shaper"` works in `flex.toml`, `flex drivers`
+lists it, and the program appears in `flex apps`, in the FLEX tray menu, and
+as a shortcut with `flex shortcuts --app pulse-shaper`.
+
+### The program and the station
+
+An app's program works in two ways and picks between them when it starts:
+
+- **On its own**, when FLEX is not running the setup, it opens the
+  instruments itself.
+- **Through the station**, when this PC's FLEX station has the setup in its
+  `flex.toml`, it uses the station's composite instead. Every operation goes
+  through the station, so runs, the dashboard and AI agents use the same
+  setup the program shows, and the station's rules apply. While a run holds
+  the station the program keeps showing live data, and its changes are
+  refused with the name of the run.
+
+A program must never open the instruments while the station holds them. If
+asked to (`--standalone`), the pulse shaper refuses and says why.
+
+The pulse shaper does this with one seam: its routines and its interface talk
+to a `Rig`, and in station mode that is a `StationRig` with the same methods,
+which forwards them to the station's `PulseShaper`. Nothing above the rig
+knows which mode it is in.
+
+### Procedures
+
+Operations of a composite should be short: set a pattern, take a spectrum,
+apply a phase. Anything that takes many steps, such as a calibration or a
+closed-loop optimisation, is a procedure: a function that takes the rig and
+calls its operations. Procedures run in the program, or in a run script:
+
+```python
+from flex_pulse_shaper.routines.shaping import run_shape
+from flex_pulse_shaper.shapes import ShapeSpec, design
+from flex_pulse_shaper.station import StationRig
+from flex_pulse_shaper.rig import Context
+
+
+def run(station, low=760, high=860):
+    rig = StationRig(station.shaper)
+    d = design(ShapeSpec(band=(low, high), preset="Gaussian"), rig.pixelmap.wavelength())
+    result = run_shape(rig, Context(), d, iterations=3)
+    return {"rms": result.rms}
+```
+
+A long operation inside the instrument would hold its worker for minutes,
+delaying an abort's cleanup and hiding progress from the run log.
+
+### Installing an app
+
+Apps are not installed with FLEX. From the checkout the installer made:
+
+```powershell
+pip install -e "$env:LOCALAPPDATA\flex\src\apps\flex-pulse-shaper"
+```
+
+```powershell
+flex shortcuts --app pulse-shaper
+```
+
+### When an app should leave this repository
+
+An app lives here while the people who maintain FLEX also maintain it and it
+is used mainly in this lab, so that changes to both can be made and tested
+together. Move it to its own repository when others start using or
+contributing to it, or when it needs its own releases. With the layout above
+that means moving one folder.

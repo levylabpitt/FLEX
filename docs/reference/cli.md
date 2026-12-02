@@ -51,7 +51,8 @@ See [Write a driver](../tutorials/write-a-driver.md) for both in context.
 | Command | Does |
 |---|---|
 | `flex app` | `flex serve` as a desktop app: the same single process, with a tray icon and the dashboard in its own window. Closing the window hides it; the tray menu opens it again, opens the dashboard in a browser, restarts or stops the station, sets it to start with Windows, and quits. `--hidden` starts with the tray icon only; `--config <path>` picks the config; `--port` moves the dashboard. Starting it while FLEX is already running never starts a second station: the running app's window comes to the front, or, if FLEX was started with `flex serve`, a window opens onto it. Needs `flex-core[app]`; `pythonw -m flex app` runs it without a console. |
-| `flex shortcuts` | Create a FLEX shortcut in the Start Menu and on the Desktop that starts `flex app` with a double click, without a console (Windows). The installer runs this. `--no-desktop` skips the Desktop; `--remove` deletes them. |
+| `flex shortcuts` | Create a shortcut in the Start Menu and on the Desktop that starts FLEX with a double click, without a console (Windows). The installer runs this. `--app <name>` makes one for an installed app instead; `--no-desktop` skips the Desktop; `--remove` deletes them. |
+| `flex apps` | List the installed apps (see [Apps](../concepts/apps.md)). `--open <name>` starts one. |
 | `flex version` | Show the version of every installed FLEX package. |
 
 ## AI agents

@@ -3,11 +3,11 @@
 // a Scan's axes (outer first) and measured columns, or a plain measurement's columns.
 "use strict";
 
-const meas = { run: "", list: [], id: "", follow: true, rows: [], first: 0, mode: "traces", y: "", cut: -1, hover: null, drawn: null, bar: "" };
+const meas = { run: "", list: [], id: "", follow: true, rows: [], first: 0, mode: "traces", y: "", x: "", cut: -1, hover: null, drawn: null, bar: "" };
 const enc = encodeURIComponent;
 
 function measReset(run) {
-  Object.assign(meas, { run, list: [], id: "", follow: true, rows: [], first: 0, cut: -1, hover: null, drawn: null, bar: "" });
+  Object.assign(meas, { run, list: [], id: "", follow: true, rows: [], first: 0, cut: -1, hover: null, drawn: null, bar: "", x: "" });
 }
 
 const measCurrent = () => meas.list.find(m => m.id === meas.id) || null;
@@ -26,7 +26,7 @@ async function measPoll(run) {
     if (!d.id) return changed;
     if (d.id !== meas.id) {  // a new measurement: start over from its first row
       const fresh = !meas.id;
-      Object.assign(meas, { id: d.id, rows: [], first: 0, cut: -1, drawn: null, bar: "" });
+      Object.assign(meas, { id: d.id, rows: [], first: 0, cut: -1, drawn: null, bar: "", x: "" });
       changed = true;
       if (since > 0 || !fresh) continue;
     }
@@ -67,11 +67,14 @@ function measPlan(m) {
     const ys = measured.length ? measured : cols.filter(c => c !== axes[0]);
     return { kind: "line", x: axes[0], ys: ys.length ? ys : [axes[0]], idx };
   }
-  const x = cols[0], ys = cols.slice(1);
-  return { kind: "points", x, ys: ys.length ? ys : [x], idx };
+  // no axes: any column against any other, the first one as x unless picked
+  const x = cols.find(c => c.name === meas.x) || cols[0];
+  const ys = cols.filter(c => c !== x);
+  return { kind: "points", x, xs: cols, ys: ys.length ? ys : [x], idx };
 }
 
 const yKey = () => `flex-live-y:${runName(live.rec || {}) || "run"}`;
+const xKey = () => `flex-live-x:${runName(live.rec || {}) || "run"}`;
 
 function measBox() {
   meas.bar = "";  // a fresh box: its toolbar is built again
@@ -81,6 +84,11 @@ function measBox() {
 
 // the toolbar, rebuilt only when what it offers changes
 function measBar(m, plan) {
+  if (plan.xs && !meas.x) {  // the kept choice of x, once per measurement
+    const kept = localStorage.getItem(xKey());
+    if (plan.xs.some(c => c.name === kept) && kept !== plan.x.name) { meas.x = kept; plan = measPlan(m); }
+    else meas.x = plan.x.name;
+  }
   const ys = plan.ys.map(c => c.name);
   if (!ys.includes(meas.y)) { const kept = localStorage.getItem(yKey()); meas.y = ys.includes(kept) ? kept : ys[0]; }
   const grid = plan.kind === "grid";
@@ -88,16 +96,19 @@ function measBar(m, plan) {
   else if (meas.mode === "line") meas.mode = "traces";
   const innerVals = grid ? (plan.inner.values || [...new Set(meas.rows.map(r => r[plan.idx(plan.inner)]))].filter(Number.isFinite).sort((a, b) => a - b)) : [];
   if (grid && (meas.cut < 0 || meas.cut >= innerVals.length)) meas.cut = Math.floor(innerVals.length / 2);
-  const key = JSON.stringify([m.id, meas.list.length, ys, meas.mode, meas.y, innerVals.length, meas.follow]);
+  innerVals.plan = plan;
+  const key = JSON.stringify([m.id, meas.list.length, ys, meas.mode, meas.x, meas.y, innerVals.length, meas.follow]);
   if (key === meas.bar) return innerVals;
   meas.bar = key;
   const pick = meas.list.length > 1 ? `<label>measurement <select id="m-sel">${meas.list.map((x, i) => `<option value="${esc(x.id)}" ${x.id === m.id ? "selected" : ""}>${i + 1}. ${esc(x.name || x.id)}</option>`).join("")}</select></label>` : "";
   const tabs = grid ? `<div class="tabs" id="m-mode">${["traces", "map", "cut"].map(t => `<button data-m="${t}" class="${t === meas.mode ? "on" : ""}">${t[0].toUpperCase() + t.slice(1)}</button>`).join("")}</div>` : "";
+  const xsel = plan.xs ? `<label>x <select id="m-x">${plan.xs.map(c => `<option value="${esc(c.name)}" ${c.name === plan.x.name ? "selected" : ""}>${esc(label(c.name, c.unit))}</option>`).join("")}</select></label>` : "";
   const ysel = `<label>y <select id="m-y">${plan.ys.map(c => `<option value="${esc(c.name)}" ${c.name === meas.y ? "selected" : ""}>${esc(label(c.name, c.unit))}</option>`).join("")}</select></label>`;
   const cut = grid && meas.mode === "cut" ? `<label>at ${esc(plan.inner.name)} <select id="m-cut">${innerVals.map((v, i) => `<option value="${i}" ${i === meas.cut ? "selected" : ""}>${esc(fmtText(v, plan.inner.unit))}</option>`).join("")}</select></label>` : "";
-  $("#m-bar").innerHTML = `${pick}${tabs}${ysel}${cut}<span class="readout" id="m-read">hover the plot to read values</span>`;
+  $("#m-bar").innerHTML = `${pick}${tabs}${xsel}${ysel}${cut}<span class="readout" id="m-read">hover the plot to read values</span>`;
   $("#m-sel")?.addEventListener("change", (e) => { const last = meas.list.at(-1)?.id; meas.follow = e.target.value === last; meas.id = ""; meas.rows = []; meas.first = 0; measPollAndDraw(e.target.value); });
   $("#m-mode")?.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { meas.mode = b.dataset.m; measDraw(); } });
+  $("#m-x")?.addEventListener("change", (e) => { meas.x = e.target.value; localStorage.setItem(xKey(), meas.x); measDraw(); });
   $("#m-y").addEventListener("change", (e) => { meas.y = e.target.value; localStorage.setItem(yKey(), meas.y); measDraw(); });
   $("#m-cut")?.addEventListener("change", (e) => { meas.cut = +e.target.value; measDraw(); });
   return innerVals;
@@ -124,7 +135,7 @@ function measDraw() {
     return;
   }
   $("#mplot").style.display = "";
-  const plan = measPlan(m), innerVals = measBar(m, plan);
+  const innerVals = measBar(m, measPlan(m)), plan = innerVals.plan;
   const p = measProgress(m);
   $("#m-title").firstChild.nodeValue = `Measurement ${m.name ? `“${m.name}”` : ""} `;
   $("#m-count").textContent = `${m.count.toLocaleString()} rows${p ? ` of ${p.total.toLocaleString()}` : ""}${m.dropped ? ` · ${m.dropped} not shown` : ""}${m.ended ? (m.aborted ? " · stopped" : " · finished") : " · recording"}`;
@@ -165,10 +176,10 @@ function measDraw() {
     meas.drawn = meas.rows.length ? linePlot(c, [{ x: meas.rows.map(r => r[xi]), y: meas.rows.map(r => r[yi]), name: yc.name }], { xname: plan.x.name, xunit: plan.x.unit, yname: yc.name, yunit: yc.unit }) : null;
     why = plan.kind === "line"
       ? `<b>x</b> is the scan's axis (${esc(plan.x.name)}), <b>y</b> is ${esc(yc.name)}.`
-      : `A measurement without declared axes: <b>x</b> is its first column (${esc(plan.x.name)}), <b>y</b> the one chosen above, in the order they were recorded.`;
+      : `A measurement without declared axes: any column against any other, joined in the order they were recorded. <b>x</b> is ${esc(plan.x.name)}, <b>y</b> ${esc(yc.name)}; pick others above.`;
   }
   if (!meas.drawn) { const g = surface(c); if (g) { g.x.fillStyle = cssVar("--faint"); g.x.font = `12px ${cssVar("--ui")}`; g.x.fillText(m.count ? "Nothing to show for this choice yet." : "Waiting for the first row…", 70, 40); } }
-  $("#m-why").innerHTML = why + " Your choice of y is kept for this script.";
+  $("#m-why").innerHTML = why + ` Your choice of ${plan.xs ? "x and y is" : "y is"} kept for this script.`;
   measCrosshair();
 }
 

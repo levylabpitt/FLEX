@@ -70,6 +70,12 @@ The rules this follows:
   write the data file and the record of who measured what. `m.add_row(...)`
   takes one row; the column names are fixed by the first row. Use
   `m.add_array(name, array)` for a trace or an image.
+- **Record each point as it is measured,** with the measurement open around
+  the loop, not lists saved at the end. The dashboard's Live page plots the
+  rows while the run goes (any column against any other: a temperature
+  against time, a current against a voltage); arrays and returned results
+  appear only when it ends. Put the quantity you step first in the row: it is
+  the plot's x unless the user picks another.
 - **Put the instruments back in `finally`.** It runs when the script ends,
   fails or is aborted. Return outputs to zero or off there. The station
   applies its own safe state after a failed or aborted run as well, but that
@@ -138,8 +144,6 @@ a run instead of polling `getResults` in a loop. It only reads.
 ```python
 import time
 
-import numpy as np
-
 from flex import Experiment
 from flex_drivers.levylab.lockin_stream import BlockPairer, open_stream
 
@@ -156,20 +160,21 @@ def run(station, ai=1, ao=1, start=0.0, stop=0.5, sweep_time=20.0, points_per_bu
             lockin.set_state("start")
         lockin.set_sweep(config)
         time.sleep(0.5)
-        lockin.set_state("start sweep")
         deadline = time.monotonic() + sweep_time + 60
         try:
-            while True:
-                message = live.receive(timeout=deadline - time.monotonic())
-                if message is None:
-                    raise TimeoutError("the sweep did not end in time")
-                if message.topic == "sweep.ai":          # the sweep has ended
-                    break
-                if (block := pairs.add(message)) is not None:
-                    v, i = block.iv(ai, ao, points_per_buffer)
-                    volts += v.tolist(); signal += i.tolist()
-            with exp.measurement("I-V") as m:
-                m.add_array("ao_V", np.array(volts)); m.add_array("ai_V", np.array(signal))
+            with exp.measurement("I-V") as m:            # open before the sweep: rows plot live
+                lockin.set_state("start sweep")
+                while True:
+                    message = live.receive(timeout=deadline - time.monotonic())
+                    if message is None:
+                        raise TimeoutError("the sweep did not end in time")
+                    if message.topic == "sweep.ai":      # the sweep has ended
+                        break
+                    if (block := pairs.add(message)) is not None:
+                        v, i = block.iv(ai, ao, points_per_buffer)
+                        for a, b in zip(v.tolist(), i.tolist()):
+                            m.add_row(ao_V=a, ai_V=b)    # x first: the plot's x
+                        volts += v.tolist(); signal += i.tolist()
             print(f"{len(volts)} points, missed {live.missed} messages", flush=True)
         finally:
             lockin.set_ao_dc(ao, 0.0)
@@ -185,9 +190,10 @@ def run(station, ai=1, ao=1, start=0.0, stop=0.5, sweep_time=20.0, points_per_bu
   data up with something else that moves (a stage, a field). `BlockPairer`
   matches each AI sample with the AO value at its time (the buffers of one block can start a few ms apart).
 - `live.missed` counts dropped messages; report it if it is not 0.
-- The data comes back when the run ends, not while it runs. To let the user
-  watch it live, open the viewer with the `open_live_view` tool (`iv_ai`,
-  `iv_ao` for an I-V curve) before submitting the run, or they can run
+- The rows plot on the dashboard's Live page as the sweep runs. For the raw
+  buffers too (every sample, not the points recorded), open the viewer with
+  the `open_live_view` tool (`iv_ai`, `iv_ao` for an I-V curve) before
+  submitting the run, or they can run
   `python -m flex_drivers.levylab.lockin_live --iv 1 1` on the lab PC. A run
   script does not open windows itself.
 

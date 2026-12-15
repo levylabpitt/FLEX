@@ -10,6 +10,7 @@ import numpy as np
 
 from flex.data import ColumnSpec, FilePointer
 from flex.instrument import Parameter
+from flex.livefeed import MeasurementFeed
 from flex.metadata import MeasurementRecord
 
 if TYPE_CHECKING:
@@ -58,6 +59,8 @@ class Measurement:
         self._specs: list[tuple[str, Callable[[], Any] | None, str]] = []
         self._declared = False
         self._path = None
+        self._axes: dict[str, Any] = {}  # declared axis name -> its values, when known
+        self._feed: MeasurementFeed | None = None  # the run's live plot, inside a run
 
     # -- declaring what gets recorded ------------------------------------
 
@@ -84,11 +87,15 @@ class Measurement:
                 raise TypeError(f"'{key}' must be a Parameter or callable, got {v!r}")
         return self
 
-    def declare(self, name: str, unit: str = "") -> None:
-        """Declare a column that is supplied per row (e.g. a sweep setpoint)."""
+    def declare(self, name: str, unit: str = "", *, values: Any = None) -> None:
+        """Declare a column that is supplied per row (e.g. a sweep setpoint). ``values``:
+        the values it will take, when known (a :class:`Scan` gives them), so a live plot
+        can lay out the scan and count its progress."""
         if self._declared:
             raise RuntimeError("declare() must be called before the first data point")
         self._specs.append((name, None, unit))
+        if values is not None:
+            self._axes[name] = list(values)
 
     # -- recording data ------------------------------------------------------
 
@@ -98,6 +105,8 @@ class Measurement:
             self._declare_columns(values.keys())
         self._writer.append(values)
         self.rows += 1
+        if self._feed is not None:
+            self._feed.row(values)
 
     def read_point(self, **setpoints: Any) -> dict[str, Any]:
         """Read every registered parameter, merge ``setpoints``, record the row."""
@@ -137,6 +146,7 @@ class Measurement:
                 )
             )
         )
+        self._feed = MeasurementFeed(self.id, self.name)
         exp.events.emit("measurement.start", experiment=exp, measurement=self)
         exp.log.info("Measurement %s started%s", self.id, f" ({self.name})" if self.name else "")
         return self
@@ -145,6 +155,8 @@ class Measurement:
         exp = self.experiment
         aborted = exc_type is not None
         self.end_time = datetime.now()
+        if self._feed is not None:
+            self._feed.end(aborted)
         try:
             self._writer.close()
         except Exception as e:
@@ -176,6 +188,11 @@ class Measurement:
             raise ValueError(f"Duplicate column name(s): {', '.join(sorted(duplicates))}")
         self._writer.add_columns(columns)
         self._declared = True
+        if self._feed is not None and self._feed.active:
+            roles = {name: ("measured" if getter is not None else "axis" if name in self._axes else "column")
+                     for name, getter, _ in self._specs}
+            self._feed.start([{"name": c.name, "unit": c.unit, "role": roles.get(c.name, "column"),
+                               "values": self._axes.get(c.name)} for c in columns])
 
     def __repr__(self) -> str:
         return f"Measurement(id='{self.id}', name='{self.name}', rows={self.rows})"

@@ -109,7 +109,7 @@ class Scan:
         total = prod(len(axis.values) for axis in self.axes)
         with experiment.measurement(name or "scan", writer=writer) as m:
             for axis in self.axes:
-                m.declare(axis.name, axis.unit)
+                m.declare(axis.name, axis.unit, values=axis.values)
             m.register(*self._params, **self._named)
 
             bar = None

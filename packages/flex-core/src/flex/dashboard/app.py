@@ -344,6 +344,11 @@ def create_app(host: Host | None = None) -> FastAPI:
     def run(run_id: str, since: int = 0):
         return _runner(lambda c: c.run(run_id, since))
 
+    @app.get("/api/runs/{run_id}/data")
+    def run_data(run_id: str, measurement: str = "", since: int = 0, limit: int = 20_000):
+        """What the run's measurements recorded so far, for the live plot."""
+        return _runner(lambda c: c.data(run_id, measurement, since, limit))
+
     @app.post("/api/runs/abort")
     def abort_run():
         return _runner(lambda c: c.abort())

@@ -36,6 +36,7 @@ from urllib.parse import urlsplit
 
 import zmq
 
+from flex import livefeed
 from flex.log import get_logger
 from flex.protocols.zmq import ZMQInstrument
 
@@ -115,6 +116,7 @@ class RunServer:
 
         self._seq = itertools.count()
         self._active: dict[str, Any] | None = None
+        self._recent: dict[str, livefeed.RunData] = {}  # the last runs' measurements, kept after they end
         self._running = False
         self._thread: threading.Thread | None = None
 
@@ -171,6 +173,9 @@ class RunServer:
                 result = self._list(int(params.get("limit", 20)))
             elif method == "run":
                 result = self._get(params["id"], int(params.get("since", 0)))
+            elif method == "data":
+                result = self._data(params["id"], str(params.get("measurement") or ""),
+                                    int(params.get("since", 0)), int(params.get("limit", 100_000)))
             elif method == "abort":
                 result = self._abort(params.get("id"))
             elif method == "approve":
@@ -247,7 +252,7 @@ class RunServer:
                          (time.time(), run_id))
         self._db.commit()
         self._active = {"id": run_id, "name": rec["name"], "proc": proc, "dir": run_dir,
-                        "offset": 0, "partial": b"",
+                        "offset": 0, "partial": b"", "data": livefeed.RunData(run_dir / livefeed.FILE),
                         "aborting": False, "kill_at": 0.0, "lease": lease, "token": token,
                         "renew_at": time.monotonic() + _LEASE_TTL / 3}
         self.log.info("Run %s started (%s)", run_id, rec["name"] or rec["entry"])
@@ -347,6 +352,18 @@ class RunServer:
                    script=script.read_text(encoding="utf-8") if script.exists() else "")
         return rec
 
+    def _data(self, run_id: str, measurement: str, since: int, limit: int) -> dict:
+        """The measurements a run recorded, as its script handed them over (see
+        :mod:`flex.livefeed`): every one's outline, and the rows of one from ``since`` on."""
+        if self._active and self._active["id"] == run_id:
+            data = self._active["data"]
+        elif run_id in self._recent:
+            data = self._recent[run_id]
+        else:  # an older run: read its finished file once
+            data = livefeed.RunData(Path(self._record(run_id)["dir"]) / livefeed.FILE)
+            data.update()
+        return data.view(measurement, since, limit)
+
     # -- supervising the active run -----------------------------------------
 
     def _tick(self) -> None:
@@ -354,6 +371,7 @@ class RunServer:
         if not a:
             return
         self._tail(a)
+        a["data"].update()
         rc = a["proc"].poll()
         if rc is None:
             if a["aborting"] and time.monotonic() > a["kill_at"]:
@@ -369,6 +387,10 @@ class RunServer:
         clean = rc == 0 and not a["aborting"]
         self._drop_lease(a["lease"], a["token"], safe=not clean)
         self._tail(a, final=True)
+        a["data"].update()
+        self._recent[a["id"]] = a["data"]
+        while len(self._recent) > 3:
+            del self._recent[next(iter(self._recent))]
         error, result = None, None
         outcome = a["dir"] / "result.json"
         if outcome.exists():
@@ -442,6 +464,10 @@ class RunClient:
     def run(self, run_id: str, since: int = 0) -> dict:
         """The run record, plus its log lines after line ``since``."""
         return self._call("run", id=run_id, since=since)
+
+    def data(self, run_id: str, measurement: str = "", since: int = 0, limit: int = 100_000) -> dict:
+        """The run's measurements and the rows of one (the latest unless named) from row ``since``."""
+        return self._call("data", id=run_id, measurement=measurement, since=since, limit=limit)
 
     def abort(self, run_id: str | None = None) -> dict:
         return self._call("abort", id=run_id)

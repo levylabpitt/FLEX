@@ -185,9 +185,15 @@ async function loadStation(keep = false) {
   return s;
 }
 
+let runsSig = null;
 async function loadApp() {
   try { ST.app = await api("/api/app"); } catch (e) { ST.app = null; }
   updateBar();
+  // the runs list is the heavy one (it carries every run's result): ask for it again only when
+  // the runner's state moved (a run started or ended, one is waiting), and every 30 s besides
+  const sig = ST.app ? `${ST.app.runner}|${ST.app.run?.id || ""}|${ST.app.pending || 0}` : "";
+  if (runsSig !== null && sig !== runsSig) loadRuns();
+  runsSig = sig;
 }
 
 async function loadRuns() {
@@ -452,7 +458,7 @@ async function start() {
   await Promise.all([loadApp(), loadStation(), loadRuns()]);
   route();
   setInterval(loadApp, 2000);
-  setInterval(loadRuns, 2000);
+  setInterval(loadRuns, 30000);
   setInterval(() => loadStation(true), 4000);
   setInterval(() => { updateBar(); ST.hooks.tick?.(); }, 1000);
   window.addEventListener("resize", () => ST.hooks.resize?.());

@@ -53,9 +53,9 @@ VIEWS.runs = async (main) => {
       + (ST.runsError ? `<div class="why bad-t">${esc(ST.runsError)}</div>` : "");
     box.querySelectorAll("canvas[data-thumb]").forEach(c => {
       const id = c.dataset.thumb;
-      if (thumbs.has(id)) return drawThumb(c, id);
-      thumbs.set(id, []);
-      api(`/api/runs/${encodeURIComponent(id)}?since=999999`).then(r => { thumbs.set(id, resultSeries(r.result)); const el = $(`canvas[data-thumb="${CSS.escape(id)}"]`); if (el) drawThumb(el, id); }).catch(() => {});
+      // the list already carries each run's result: no request per thumbnail
+      if (!thumbs.get(id)?.length) thumbs.set(id, resultSeries(runs.find(r => r.id === id)?.result));  // a run that just ended gets one
+      drawThumb(c, id);
     });
   };
   render();
@@ -256,16 +256,19 @@ VIEWS.live = async (main, arg) => {
   }
   if (live.id !== id) { live.id = id; live.log = []; live.rec = null; }
   const followActive = !arg;  // #live follows whatever runs next; #live/<id> stays on that run
-  let shown = "";
+  let shown = "", timer = 0;
+  // every 2 s while it runs or waits; once it has ended nothing changes, so asking stops
+  // (each ask makes the runner read the run's log and script again)
   const refresh = async () => {
     const r = await api(`/api/runs/${encodeURIComponent(id)}?since=${live.log.length}`);
     if (ST.view !== "live" || live.id !== id) return;
     live.log.push(...r.log);
     live.rec = r;
     if (r.status !== shown) { shown = r.status; renderLive(main, r); } else renderTick(r, r.log.length > 0);
+    if (ENDED.has(r.status)) { clearInterval(timer); timer = 0; }
   };
   await refresh();
-  const timer = setInterval(() => refresh().catch(() => {}), 1000);
+  if (!ENDED.has(live.rec?.status)) timer = setInterval(() => refresh().catch(() => {}), 2000);
   ST.cleanup.push(() => clearInterval(timer));
   const hooks = ST.hooks;
   hooks.event = () => { if (live.rec) { const c = $("#timeline"); if (c) drawTimeline(c, live.rec); } };
@@ -279,6 +282,8 @@ VIEWS.live = async (main, arg) => {
     if (followActive) { const a = activeRun(); if (a && a.id !== id) route(); }
   };
 };
+
+const ENDED = new Set(["done", "failed", "aborted", "interrupted", "rejected"]);
 
 // a running run changes in place: a full redraw would drop a hold on the abort button
 function renderTick(r, newLines) {

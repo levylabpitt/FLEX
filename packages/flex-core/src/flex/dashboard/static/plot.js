@@ -4,6 +4,7 @@
 
 const TAB10 = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf"];
 const VIRIDIS = [[68, 1, 84], [72, 40, 120], [62, 74, 137], [49, 104, 142], [38, 130, 142], [31, 158, 137], [53, 183, 121], [109, 205, 89], [180, 222, 44], [253, 231, 37]];
+const RDBU = [[5, 48, 97], [33, 102, 172], [67, 147, 195], [146, 197, 222], [209, 229, 240], [247, 247, 247], [253, 219, 199], [244, 165, 130], [214, 96, 77], [178, 24, 43], [103, 0, 31]];
 const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
 function cmap(map, t) {
@@ -74,7 +75,8 @@ function frame(g, P, xr, yr, xl, yl, opt = {}) {
   x.strokeRect(P.l + .5, P.t + .5, W, Hh);
   if (xl) x.fillText(xl, P.l + W / 2 - x.measureText(xl).width / 2, h - 6);
   if (yl) { x.save(); x.translate(14, P.t + Hh / 2); x.rotate(-Math.PI / 2); x.fillText(yl, -x.measureText(yl).width / 2, 0); x.restore(); }
-  return { X, Y, W, Hh };
+  const ix = (px) => xr[0] + (px - P.l) / W * (xr[1] - xr[0]), iy = (py) => yr[0] + (P.t + Hh - py) / Hh * (yr[1] - yr[0]);
+  return { X, Y, W, Hh, ix, iy, P, inside: (px, py) => px >= P.l && px <= P.l + W && py >= P.t && py <= P.t + Hh };
 }
 
 const label = (name, unit) => unit ? `${name} (${unit})` : name;
@@ -84,7 +86,7 @@ function linePlot(c, series, opt = {}) {
   const g = surface(c);
   if (!g) return;
   series = series.filter(s => s.y.length);
-  if (!series.length) return;
+  if (!series.length) return null;
   const all = (k) => series.flatMap(s => s[k]).filter(Number.isFinite);
   const xs = all("x"), ys = all("y");
   const sx = siScale(Math.max(...xs.map(Math.abs)), opt.xunit || ""), sy = siScale(Math.max(...ys.map(Math.abs)), opt.yunit || "");
@@ -92,6 +94,7 @@ function linePlot(c, series, opt = {}) {
   const P = { l: 62, r: series.length > 1 ? 120 : 18, t: 12, b: 40 };
   const f = frame(g, P, xr, yr, label(opt.xname || "x", sx.unit), label(opt.yname || (series.length === 1 ? series[0].name : "y"), sy.unit));
   const x = g.x;
+  const out = { f, sx, sy };
   series.forEach((s, k) => {
     x.strokeStyle = x.fillStyle = TAB10[k % 10]; x.lineWidth = 1.5;
     x.beginPath();
@@ -106,6 +109,7 @@ function linePlot(c, series, opt = {}) {
     if (s.y.length <= 60) s.y.forEach((v, i) => { if (Number.isFinite(v)) { x.beginPath(); x.arc(f.X(s.x[i] / sx.k), f.Y(v / sy.k), 2.4, 0, 7); x.fill(); } });
     if (series.length > 1) { x.font = `12px ${cssVar("--ui")}`; x.fillRect(g.w - P.r + 10, P.t + 6 + k * 16, 14, 2); x.fillText(s.name, g.w - P.r + 30, P.t + 11 + k * 16); }
   });
+  return out;
 }
 
 // a sparkline: the values only, no frame
@@ -119,4 +123,75 @@ function spark(c, data, color) {
   x.beginPath();
   data.forEach((v, i) => { const px = i / (data.length - 1) * (g.w - 1), py = g.h - 2 - (v - lo) / (hi - lo) * (g.h - 4); i ? x.lineTo(px, py) : x.moveTo(px, py); });
   x.strokeStyle = color || cssVar("--brand"); x.lineWidth = 1; x.stroke();
+}
+
+// a colour bar on the right of a figure
+function colorbar(g, P, lo, hi, map, text) {
+  const { x, w, h } = g, bx = w - P.r + 16, top = P.t, bh = h - P.t - P.b;
+  for (let k = 0; k < bh; k++) { x.fillStyle = cmap(map, 1 - k / bh); x.fillRect(bx, top + k, 12, 1); }
+  x.strokeStyle = cssVar("--axis"); x.strokeRect(bx + .5, top + .5, 12, bh);
+  x.fillStyle = cssVar("--axis"); x.font = `11.5px ${cssVar("--ui")}`;
+  if (hi > lo) for (const t of niceTicks(lo, hi, 4)) { const py = top + bh - (t - lo) / (hi - lo) * bh; x.fillText(tickText(t), bx + 16, py + 4); }
+  x.save(); x.translate(w - 6, top + bh / 2); x.rotate(-Math.PI / 2); x.fillText(text, -x.measureText(text).width / 2, 0); x.restore();
+}
+
+const extent = (vals) => {
+  let lo = Infinity, hi = -Infinity;
+  for (const v of vals) if (Number.isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  return [lo, hi];
+};
+
+// One line per value of the outer axis, coloured by it (viridis).
+// o: {groups: [{c, x: [], y: []}], crange, xname, xunit, yname, yunit, cname, cunit}
+function tracesPlot(c, o) {
+  const g = surface(c);
+  if (!g) return null;
+  const xs = o.groups.flatMap(s => s.x), ys = o.groups.flatMap(s => s.y);
+  const [x0, x1] = extent(xs), [y0, y1] = extent(ys);
+  const sx = siScale(Math.max(Math.abs(x0), Math.abs(x1)), o.xunit || ""), sy = siScale(Math.max(Math.abs(y0), Math.abs(y1)), o.yunit || "");
+  const sc = siScale(Math.max(Math.abs(o.crange[0]), Math.abs(o.crange[1])), o.cunit || "");
+  const P = { l: 66, r: 92, t: 12, b: 40 };
+  const f = frame(g, P, padRange(x0 / sx.k, x1 / sx.k, 0.02), padRange(y0 / sy.k, y1 / sy.k), label(o.xname, sx.unit), label(o.yname, sy.unit));
+  const x = g.x, [c0, c1] = o.crange;
+  o.groups.forEach((s, k) => {
+    x.beginPath();
+    let on = false;
+    s.y.forEach((v, i) => {
+      if (!Number.isFinite(v) || !Number.isFinite(s.x[i])) { on = false; return; }
+      const px = f.X(s.x[i] / sx.k), py = f.Y(v / sy.k);
+      on ? x.lineTo(px, py) : x.moveTo(px, py);
+      on = true;
+    });
+    x.strokeStyle = cmap(VIRIDIS, c1 > c0 ? (s.c - c0) / (c1 - c0) : 0.5);
+    x.lineWidth = k === o.groups.length - 1 && o.live ? 2 : 1;
+    x.stroke();
+  });
+  colorbar(g, P, c0 / sc.k, c1 / sc.k, VIRIDIS, label(o.cname, sc.unit));
+  return { f, sx, sy };
+}
+
+// The same rows as a map: inner axis across, outer up, y as colour. Diverging when y changes sign.
+// o: {pts: [[xi, yo, v]], xrange, yrange, nx, ny, xname, xunit, yname, yunit, vname, vunit}
+function mapPlot(c, o) {
+  const g = surface(c);
+  if (!g) return null;
+  const sx = siScale(Math.max(...o.xrange.map(Math.abs)), o.xunit || ""), sy = siScale(Math.max(...o.yrange.map(Math.abs)), o.yunit || "");
+  const [v0, v1] = extent(o.pts.map(p => p[2]));
+  const sv = siScale(Math.max(Math.abs(v0), Math.abs(v1)), o.vunit || "");
+  const div = v0 < 0 && v1 > 0, m = Math.max(Math.abs(v0), Math.abs(v1));
+  const lo = div ? -m : v0, hi = div ? m : v1, map = div ? RDBU : VIRIDIS;
+  const P = { l: 66, r: 92, t: 12, b: 40 };
+  const half = (r, n) => n > 1 ? (r[1] - r[0]) / (n - 1) / 2 : Math.abs(r[0]) * 0.05 || 0.5;
+  const hx = half(o.xrange, o.nx), hy = half(o.yrange, o.ny);
+  const xr = [(o.xrange[0] - hx) / sx.k, (o.xrange[1] + hx) / sx.k], yr = [(o.yrange[0] - hy) / sy.k, (o.yrange[1] + hy) / sy.k];
+  let f = frame(g, P, xr, yr, "", "");
+  for (const [a, b, v] of o.pts) {
+    if (!Number.isFinite(v)) continue;
+    g.x.fillStyle = cmap(map, hi > lo ? (v - lo) / (hi - lo) : 0.5);
+    const xa = f.X((a - hx) / sx.k), xb = f.X((a + hx) / sx.k), ya = f.Y((b + hy) / sy.k), yb = f.Y((b - hy) / sy.k);
+    g.x.fillRect(xa, ya, xb - xa + .6, yb - ya + .6);
+  }
+  f = frame(g, P, xr, yr, label(o.xname, sx.unit), label(o.yname, sy.unit));  // ticks over the cells
+  colorbar(g, P, lo / sv.k, hi / sv.k, map, label(o.vname, sv.unit));
+  return { f, sx, sy };
 }

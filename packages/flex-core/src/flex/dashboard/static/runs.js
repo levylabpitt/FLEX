@@ -234,7 +234,13 @@ VIEWS.live = async (main, arg) => {
     if (ST.view !== "live" || live.id !== id) return;
     live.log.push(...r.log);
     live.rec = r;
-    if (r.status !== shown) { shown = r.status; renderLive(main, r); } else renderTick(r, r.log.length > 0);
+    const fresh = r.status !== shown;
+    if (fresh) { shown = r.status; renderLive(main, r); } else renderTick(r, r.log.length > 0);
+    // rows while it runs; once it ended, one last read is enough
+    if (fresh || r.status === "running" || !measCurrent()?.ended) {
+      const changed = await measPoll(id).catch(() => false);
+      if (ST.view === "live" && live.id === id && (changed || fresh)) measDraw();
+    }
   };
   await refresh();
   const timer = setInterval(() => refresh().catch(() => {}), 1000);
@@ -246,6 +252,7 @@ VIEWS.live = async (main, arg) => {
     const c = $("#timeline");
     if (c) drawTimeline(c, live.rec);
     drawResults(resultSeries(live.rec.result));
+    measDraw();
   };
   hooks.runs = () => {
     if (followActive) { const a = activeRun(); if (a && a.id !== id) route(); }
@@ -278,7 +285,7 @@ function renderLive(main, r) {
       <div><div class="sub">Run <code>${esc(r.id)}</code> · ${esc(ORIGIN[r.origin || ""] ?? r.origin)}${r.entry ? ` · <code>${esc(r.entry)}()</code>` : ""} · started ${whenText(r.started)}</div>
         <h1>${esc(runName(r))}</h1>
         <div class="st"><span class="dot ${RUN_DOT[r.status] || ""}"></span> <span id="live-time">${running ? `running for ${span(Date.now() / 1000 - r.started)}` : `${RUN_WORD[r.status] || esc(r.status)}${r.finished ? ` at ${hhmmss(r.finished)}, after ${span(r.finished - r.started)}` : ""}`}</span>
-          ${params ? ` · <code>${esc(params)}</code>` : ""}</div></div>
+          ${params ? ` · <code>${esc(params)}</code>` : ""}</div><div id="m-prog"></div></div>
       <div style="display:flex;flex-direction:column;gap:6px">${running
         ? '<button class="btn hold" id="abort"><i></i><span>Hold to abort</span></button><span class="faint" style="font-size:12px;text-align:center">hold 1 s · cleanup runs, then the bench goes safe</span>'
         : r.status === "pending" ? `<button class="btn primary" onclick="go('approve','${esc(r.id)}')">Review for approval</button>` : ""}</div>
@@ -286,12 +293,11 @@ function renderLive(main, r) {
     ${r.error ? `<div class="box" style="border-color:var(--fault);margin-bottom:12px"><h2 class="bad-t">The run ${esc(RUN_WORD[r.status] || r.status)}</h2>${String(r.error).trim() !== r.status ? `<pre class="log" style="color:var(--fault)">${esc(r.error)}</pre>` : ""}</div>` : ""}
     <div class="side">
       <div class="stack">
+        ${measBox()}
         <div class="box"><h2>Station timeline<span class="r">every write while it ran, from the station's own events</span></h2>
           <canvas class="timeline" id="timeline"></canvas>
           <div class="why">Needs nothing from the script: a run that records no measurement still shows what it did to the station.
 ${missed}</div></div>
-        <div class="box"><h2>Measurement</h2><div class="placeholder"><b>Plots of the measurement's columns come next.</b> The runner does not stream a measurement's rows to the dashboard yet;
-          when it does, this shows the scan as it is measured (traces, map, cut). Until then: the timeline above, and below the arrays the script returns when it ends.</div></div>
         ${series.length ? resultPlots(series) : !running && r.status === "done" ? '<div class="box"><h2>Result</h2><p class="empty">The script returned no numeric arrays to plot.</p></div>' : ""}
       </div>
       <div class="stack">
@@ -306,6 +312,8 @@ ${missed}</div></div>
   const log = $("#run-log");
   if (atBottom) log.scrollTop = log.scrollHeight;
   if (series.length) drawResults(series);
+  measBind();
+  measDraw();
 }
 
 // x = the first array, y = the others of the same length; otherwise each against its index

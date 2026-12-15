@@ -52,7 +52,13 @@ class StreamMessage:
 
     @property
     def channels(self) -> list:
+        """The header's channel list as the lock-in sends it, e.g. ``[{"ai": 1}, {"ai": 2}]``."""
         return list(_first(self.header, "channels", "Channels", "channel", default=[]) or [])
+
+    @property
+    def channel_numbers(self) -> list:
+        """The channel numbers, in data order: ``[1, 2]`` for ``[{"ai": 1}, {"ai": 2}]``."""
+        return [_channel_number(c) for c in self.channels]
 
     @property
     def dt(self) -> float | None:
@@ -72,12 +78,13 @@ class StreamMessage:
             raise ValueError(f"'{self.topic}' messages carry no time axis")
         return self.t0 + self.dt * np.arange(self.data.shape[-1])
 
-    def channel(self, number: int) -> np.ndarray:
-        """The samples of one channel, by the number the header lists it under."""
-        names = self.channels
-        if number not in names:
-            raise KeyError(f"channel {number} is not in this message (it has {names})")
-        return self.data[names.index(number)]
+    def channel(self, number: int | dict) -> np.ndarray:
+        """The samples of one channel: by its number (``1`` for ``{"ai": 1}``), or by the
+        header's own entry when one number is not enough to tell channels apart."""
+        keys = self.channels if isinstance(number, dict) else self.channel_numbers
+        if number not in keys:
+            raise KeyError(f"channel {number} is not in this message (it has {keys})")
+        return self.data[keys.index(number)]
 
 
 class LockinStream:
@@ -181,6 +188,14 @@ def _samples(raw: bytes, header: dict) -> np.ndarray:
     if isinstance(per_channel, int) and per_channel > 0 and values.size % per_channel == 0:
         return values.reshape(-1, per_channel)
     return values.reshape(1, -1)
+
+
+def _channel_number(entry: Any) -> Any:
+    """``{"ai": 1}`` -> 1; a plain number stays; anything else is returned as it is."""
+    if isinstance(entry, dict):
+        numbers = [v for v in entry.values() if isinstance(v, int) and not isinstance(v, bool)]
+        return numbers[0] if len(numbers) == 1 else entry
+    return entry
 
 
 def _first(header: dict, *keys: str, default: Any = None) -> Any:

@@ -128,6 +128,24 @@ def test_waveforms_arrive_as_arrays_with_their_times(publisher):
     np.testing.assert_allclose(message.times(), t0 + 1e-3 * np.arange(5))
 
 
+def test_the_header_the_real_lockin_sends(publisher):
+    """Copied from Multichannel Lock-in 3.11.0.108 (simulated): channels are objects,
+    t0 an ISO time in UTC."""
+    header = {"t0": "2026-12-15T04:41:50.663107Z", "dt": 7.69230767136671e-05,
+              "schemaVersion": 1, "encoding": "f64le",
+              "channels": [{"ai": 1}, {"ai": 2}, {"ai": 3}, {"ai": 4}], "samples": 1000, "seq": 0}
+    with LockinStream(publisher.address, ["waveforms"]) as live:
+        publisher.wait_for_subscribers()
+        data, raw = waveform([1, 2, 3, 4], 1000)
+        publisher.send("waveforms.ai", header, raw)
+        message = live.receive()
+    assert message.data.shape == (4, 1000) and message.channel_numbers == [1, 2, 3, 4]
+    np.testing.assert_array_equal(message.channel(3), data[2])
+    np.testing.assert_array_equal(message.channel({"ai": 4}), data[3])
+    assert message.t0 == pytest.approx(1797309710.663107)
+    assert message.times()[-1] - message.times()[0] == pytest.approx(999 * header["dt"])
+
+
 def test_a_labview_timestamp_is_read_as_unix_time(publisher):
     with LockinStream(publisher.address, ["sweep"]) as live:
         publisher.wait_for_subscribers()

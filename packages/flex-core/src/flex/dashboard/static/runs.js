@@ -99,6 +99,34 @@ function writerTest() {
   };
 }
 
+// a copy button for a script box; the text is the run's, looked up when clicked
+const COPY_ICON = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5.5" y="5.5" width="8" height="9" rx="1"/><path d="M3.5 10.5h-1a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h7a1 1 0 0 1 1 1v1"/></svg>';
+const copyButton = (runId) => `<button class="btn small copy" title="Copy the script" onclick="copyScript(this, '${esc(runId)}')">${COPY_ICON} Copy</button>`;
+
+// the clipboard API exists only on https and localhost; from another PC over http, the old way
+async function copyText(text) {
+  try { if (navigator.clipboard) return await navigator.clipboard.writeText(text); } catch (e) { /* the old way below */ }
+  const t = document.createElement("textarea");
+  t.value = text; t.setAttribute("readonly", ""); t.style.cssText = "position:fixed;left:-9999px;top:0";
+  document.body.appendChild(t); t.select();
+  const ok = document.execCommand("copy");
+  t.remove();
+  if (!ok) throw new Error("the browser refused; select the script and press Ctrl C");
+}
+
+async function copyScript(btn, runId) {
+  const r = live.rec?.id === runId ? live.rec : ST.runs?.find(x => x.id === runId);
+  let text = r?.script;
+  try {
+    if (!text) text = (await api(`/api/runs/${encodeURIComponent(runId)}?since=999999`)).script || "";
+    await copyText(text);
+    btn.innerHTML = `${COPY_ICON} Copied`;
+    setTimeout(() => { btn.innerHTML = `${COPY_ICON} Copy`; }, 1500);
+  } catch (e) {
+    toast("Could not copy", esc(e.message || String(e)), true);
+  }
+}
+
 function scriptHtml(source) {
   const writes = writerTest();
   return source.split(/\r?\n/).map((l, i) => `<span class="l${writes(l) ? " wr" : ""}"><i>${i + 1}</i>${highlightPy(l)}</span>`).join("");
@@ -127,7 +155,7 @@ VIEWS.approve = async (main, id) => {
       <div style="display:flex;gap:8px"><button class="btn" onclick="decide('${esc(r.id)}', false)">Reject<kbd>R</kbd></button><button class="btn primary" onclick="decide('${esc(r.id)}', true)">Approve and start<kbd>A</kbd></button></div>
     </div>
     <div class="two">
-      <div class="box"><h2>${esc(r.entry ? `${r.entry}()` : "script")}<span class="r">${lines.length} lines · ${nw} that write to instruments are marked</span></h2><pre class="src">${scriptHtml(r.script || "")}</pre></div>
+      <div class="box"><h2>${esc(r.entry ? `${r.entry}()` : "script")}<span class="r">${lines.length} lines · ${nw} that write to instruments are marked${copyButton(r.id)}</span></h2><pre class="src">${scriptHtml(r.script || "")}</pre></div>
       <div class="stack">
         <div class="box"><h2>Parameters</h2>${params.length ? `<table><tbody>${params.map(([k, v]) => `<tr><td><code>${esc(k)}</code></td><td class="num"><code>${esc(JSON.stringify(v))}</code></td></tr>`).join("")}</tbody></table>` : '<p class="empty">The script\'s defaults.</p>'}</div>
         <div class="box"><h2>What it will touch</h2><div class="placeholder"><b>Not worked out yet.</b> A later version reads the script for you: which parameters it sets, the range it asks for against the station's limits, and checks such as file or network access. Until then, the marked lines are the ones that look like writes, found by a simple pattern; read the script.</div></div>
@@ -303,7 +331,7 @@ ${missed}</div></div>
       <div class="stack">
         <div class="box"><h2>Log<span class="r" id="log-n">${live.log.length} lines</span></h2><pre class="log" id="run-log">${esc(live.log.join("\n")) || "No output yet."}</pre></div>
         ${(r.experiments || []).length ? `<div class="box"><h2>Experiments</h2><div class="kv">${r.experiments.map(e => `<dt>id</dt><dd><a href="#log/${esc(e)}"><code>${esc(e)}</code></a></dd>`).join("")}</div></div>` : ""}
-        ${r.script ? `<div class="box"><h2>Script<span class="r">${r.script.split("\n").length} lines</span></h2><pre class="src" style="max-height:320px">${scriptHtml(r.script)}</pre></div>` : ""}
+        ${r.script ? `<div class="box"><h2>Script<span class="r">${r.script.split("\n").length} lines${copyButton(r.id)}</span></h2><pre class="src" style="max-height:320px">${scriptHtml(r.script)}</pre></div>` : ""}
       </div>
     </div>`;
   drawTimeline($("#timeline"), r);

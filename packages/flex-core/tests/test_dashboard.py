@@ -375,7 +375,7 @@ def test_the_logo_is_served(client):
 def test_the_page_loads_its_scripts_and_styles(client):
     page = client.get("/").text
     assert "__VERSION__" not in page  # every load asks for this version's files
-    for name in ("plot.js", "app.js", "bench.js", "runs.js", "measure.js", "setup.js", "flex.css"):
+    for name in ("plot.js", "app.js", "bench.js", "runs.js", "setup.js", "flex.css"):
         assert f"/static/{name}?v=" in page
         response = client.get(f"/static/{name}")
         assert response.status_code == 200 and response.headers["cache-control"] == "no-cache"

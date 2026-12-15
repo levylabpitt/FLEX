@@ -232,18 +232,5 @@ textarea.cfg { width: 100%; min-height: 520px; padding: 10px 12px; font: 12.5px/
   .prow { grid-template-columns: 1fr 200px; }
   .prow .lim, .prow .s { grid-column: span 1; }
 }
-
-/* the live measurement plot */
-.tbar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--line2); font-size: 12.5px; color: var(--dim); }
-.tbar select { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 3px; padding: 2px 4px; margin-left: 4px; }
-.tbar .readout { margin-left: auto; font-variant-numeric: tabular-nums; white-space: pre; }
-#m-prog { margin-top: 8px; max-width: 560px; }
-.bigmeter { height: 6px; background: var(--line2); border-radius: 1px; overflow: hidden; }
-.bigmeter i { display: block; height: 100%; background: var(--brand); }
-.prog-t { display: flex; justify-content: space-between; font-size: 12px; color: var(--dim); margin-top: 3px; font-variant-numeric: tabular-nums; }
-.tbar.lims { background: var(--sunk); gap: 18px; }
-.lim-in { width: 74px; font: inherit; font-variant-numeric: tabular-nums; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 3px; padding: 2px 6px; }
-.lim-in.bad { border-color: var(--fault); }
-.btn.small.on { border-color: var(--brand); color: var(--brand); }
 .box h2 .copy { margin-left: 10px; }
 .copy svg { vertical-align: -2px; margin-right: 2px; }

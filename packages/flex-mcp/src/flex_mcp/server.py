@@ -1,37 +1,47 @@
-"""The FLEX MCP server: :class:`flex_mcp.bench.Bench` as tools an AI agent can call.
+"""ELVIS, the Experimental Lab Virtual Intelligence System: FLEX's MCP server.
 
-Run it with ``flex-mcp`` (stdio). An MCP client such as Claude starts it and
-talks to it; it talks to the FLEX station and runner on this PC.
+:class:`flex_mcp.bench.Bench` as tools an AI agent can call, with ELVIS's persona
+(``elvis.md``) as the server's instructions, so whichever AI app connects (Claude,
+or any other MCP client) talks to the person as ELVIS. Run it with ``flex-mcp``
+(stdio); it talks to the FLEX station and runner on this PC.
 """
 
 from __future__ import annotations
 
 import functools
 from collections.abc import Callable
-from typing import Any
+from importlib.resources import files
+from typing import Annotated, Any, Literal
 
+from mcp.server.elicitation import ElicitationResult
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.resolve import Elicit, Resolve
+from pydantic import Field, create_model
 
 from flex_mcp.bench import Bench
 
-INSTRUCTIONS = """\
-FLEX runs a laboratory station: real instruments on a real bench. You can look at the
-station freely, and you change it only by submitting a run.
+NAME = "ELVIS"
+TITLE = "ELVIS, the Experimental Lab Virtual Intelligence System (FLEX)"
+#: Who ELVIS is and how it works: the server's instructions to the AI.
+INSTRUCTIONS = files("flex_mcp").joinpath("elvis.md").read_text(encoding="utf-8")
+#: The choice a person picks to answer in their own words.
+OWN_ANSWER = "Something else (I'll write it)"
 
-How to carry out a measurement the user describes:
-1. Call `station` to see which instruments there are, with their parameters, operations,
-   units and limits. Never assume an instrument or a name; use what `station` returns.
-2. Call `guide` once and follow it when you write the script.
-3. Call `submit_run` with the script. It normally comes back "pending": a person has to
-   approve it in the FLEX dashboard before it starts. Tell the user it is waiting and
-   what it will do, in plain words, including the largest values it will apply.
-4. Call `wait_for_run` until it has ended, then report the result and where the data is.
 
-You cannot set a parameter or call a write operation directly, and you cannot approve a
-run. If a value is outside the station's limits the run fails at that line; do not look
-for a way around a limit, tell the user. If anything looks wrong, call `make_safe`.
-"""
+def _question(question: str, options: list[str], ctx: Context) -> Elicit[Any] | None:
+    """Show the question as a multiple choice in the person's app, when the app can."""
+    caps = ctx.client_capabilities
+    if caps is None or caps.elicitation is None:
+        return None  # the app cannot show one: ask_user says to ask in chat
+    choices = tuple(dict.fromkeys([*(o.strip() for o in options if o.strip()), OWN_ANSWER]))
+    answer = create_model(
+        "Answer",
+        choice=(Literal[choices], Field(title="Your answer")),
+        details=(str, Field(default="", title="Details (optional)")),
+    )
+    return Elicit(question, answer)
 
 
 def _explained(fn: Callable) -> Callable:
@@ -50,7 +60,48 @@ def _explained(fn: Callable) -> Callable:
 
 def build(bench: Bench | None = None) -> MCPServer:
     bench = bench or Bench()
-    server = MCPServer("FLEX", instructions=INSTRUCTIONS)
+    server = MCPServer(NAME, title=TITLE, instructions=INSTRUCTIONS)
+
+    @server.tool()
+    def ask_user(question: str, options: list[str],
+                 answer: Annotated[ElicitationResult[Any], Resolve(_question)]) -> dict[str, Any]:
+        """Ask the person one multiple-choice question, when the request leaves something
+        open (an instrument, a channel, a range, a value that reaches the sample). Give
+        2 to 5 short options, the recommended one first with "(recommended)"; the person
+        can always answer in their own words. If the app cannot show choices, this says
+        so: then ask the same question in chat as lettered options (A, B, C...)."""
+        if answer.action == "accept" and answer.data is None:
+            letters = "  ".join(f"{chr(65 + i)}) {o}" for i, o in enumerate(options))
+            return {"shown": False,
+                    "do_this": "This app cannot show choices. Ask the question in chat, as "
+                               f"lettered options, and accept a reply of one letter: {question}  "
+                               f"{letters}  {chr(65 + len(options))}) Something else"}
+        if answer.action != "accept":
+            return {"shown": True, "answered": False,
+                    "note": f"The person {answer.action}d the question. Do not guess: ask in "
+                            "chat what they want, or stop."}
+        data = answer.data.model_dump()
+        own = data["choice"] == OWN_ANSWER
+        return {"shown": True, "answered": True,
+                "choice": data["details"] if own and data["details"] else data["choice"],
+                "details": "" if own else data["details"]}
+
+    @server.tool()
+    @_explained
+    def docs(topic: str = "", query: str = "") -> dict[str, Any]:
+        """FLEX's documentation and each installed app's guide and README. With no
+        arguments: the list of pages. `topic`: one page, by its id or a word of its title
+        (e.g. "configuration", "apps/dscan/readme"). `query`: the pages that mention all
+        its words, with those lines. Use it to answer questions about FLEX, a driver or an
+        app, and say which page the answer comes from."""
+        return bench.docs(topic, query)
+
+    @server.prompt(title="Talk to ELVIS")
+    def elvis(request: str = "") -> str:
+        """Start a conversation with ELVIS, the lab's assistant, optionally with a request."""
+        opening = ("Introduce yourself as ELVIS in one line, with the station you are on, "
+                   "and ask what I would like to do.")
+        return INSTRUCTIONS + "\n\n---\n\n" + (request or opening)
 
     @server.tool()
     @_explained

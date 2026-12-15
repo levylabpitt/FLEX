@@ -26,7 +26,7 @@ from flex.config import FlexConfig, load_config
 from flex.runner import TERMINAL, RunClient
 
 #: How this client is listed on the station, and where its runs come from.
-CLIENT = "AI agent (flex-mcp)"
+CLIENT = "ELVIS (AI agent)"
 ORIGIN = "mcp"
 #: Arrays longer than this are summarised instead of returned in full.
 LONGEST_ARRAY = 2000
@@ -214,6 +214,56 @@ class Bench:
                 continue
         return "\n\n---\n\n".join(parts)
 
+    # -- documentation: FLEX's own pages and each app's guide ---------------------------
+
+    @staticmethod
+    def doc_pages() -> dict[str, tuple[str, str]]:
+        """``{id: (title, text)}`` of FLEX's documentation and every installed app's guide
+        and README. The docs come from the checkout FLEX is installed from; the app
+        guides from the apps themselves."""
+        pages: dict[str, tuple[str, str]] = {}
+        root = _docs_root()
+        if root is not None:
+            for path in sorted(root.rglob("*.md")):
+                text = path.read_text(encoding="utf-8")
+                pages[path.relative_to(root).with_suffix("").as_posix()] = (_title(text, path.stem), text)
+        from flex.components import apps
+
+        for name, info in sorted(apps().items()):
+            module = info.get("module")
+            if not module:
+                continue
+            for kind, file in (("guide", info.get("guide")), ("readme", "README.md")):
+                text = _read_package_file(module, file) if file else None
+                if text:
+                    pages[f"apps/{name}/{kind}"] = (f"{info.get('title', name)}: {_title(text, kind)}", text)
+        return pages
+
+    @staticmethod
+    def docs(topic: str = "", query: str = "") -> dict[str, Any]:
+        """The list of pages; one page by id (or a word of its title); or, with ``query``,
+        the pages that mention every word of it, with the lines that do."""
+        pages = Bench.doc_pages()
+        if topic:
+            key = topic.strip().lower().removesuffix(".md")
+            hit = next((i for i in pages if i.lower() == key), None) or next(
+                (i for i, (title, _) in pages.items() if key in i.lower() or key in title.lower()), None)
+            if hit is None:
+                raise KeyError(f"no page '{topic}'; call docs() for the list")
+            title, text = pages[hit]
+            return {"id": hit, "title": title, "text": text}
+        if query:
+            words = [w.lower() for w in query.split() if w]
+            found = []
+            for i, (title, text) in pages.items():
+                low = text.lower()
+                if all(w in low for w in words):
+                    lines = [ln.strip() for ln in text.splitlines() if any(w in ln.lower() for w in words)]
+                    found.append({"id": i, "title": title, "lines": lines[:8]})
+            return {"query": query, "pages": found[:15]}
+        return {"pages": [{"id": i, "title": title} for i, (title, _) in pages.items()],
+                "docs_found": _docs_root() is not None}
+
 
 def _run(rec: dict, *, log: bool = False) -> dict[str, Any]:
     out = {
@@ -261,3 +311,36 @@ def _shorten(value: Any) -> Any:
             summary.update(min=min(numbers), max=max(numbers))
         return summary
     return value
+
+
+def _docs_root() -> Path | None:
+    """The ``docs`` folder of the checkout FLEX is installed from (the installer keeps one),
+    found by walking up from the ``flex`` package to the folder that has ``mkdocs.yml``."""
+    import flex
+
+    for parent in Path(flex.__file__).resolve().parents:
+        if (parent / "mkdocs.yml").is_file() and (parent / "docs").is_dir():
+            return parent / "docs"
+    return None
+
+
+def _title(text: str, fallback: str) -> str:
+    for line in text.splitlines():
+        if line.startswith("# "):
+            return line[2:].strip()
+    return fallback
+
+
+def _read_package_file(module: str, name: str) -> str | None:
+    """A file inside an app's package, or (for a README) beside its ``src`` folder."""
+    try:
+        path = files(module).joinpath(name)
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+        here = Path(str(files(module)))
+        for parent in list(here.parents)[:3]:
+            if (parent / name).is_file() and (parent / "pyproject.toml").is_file():
+                return (parent / name).read_text(encoding="utf-8")
+    except Exception:  # an app whose files cannot be read: the rest still helps
+        return None
+    return None

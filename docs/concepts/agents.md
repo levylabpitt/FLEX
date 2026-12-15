@@ -21,12 +21,35 @@ too, followed by the guide of each installed app (the pulse shaper's explains
 how to turn "filter out everything below 700 nm" into its operations; see
 [Apps](apps.md#a-guide-for-ai-agents)).
 
+## ELVIS
+
+The server presents itself as **ELVIS**, the Experimental Lab Virtual
+Intelligence System. Its instructions (`flex_mcp/elvis.md`) give whichever AI
+connects a persona, a way of working on the station, and one rule above the
+others: when a request leaves something open (an instrument, a channel, a
+range, a value that reaches the sample), ask instead of guessing, as a
+multiple-choice question.
+
+The persona lives in the server, not in one AI app, so any MCP client becomes
+ELVIS: Claude Desktop, Claude Code, VS Code, Cursor, LM Studio and others. Each
+app decides how closely it follows server instructions; the tools and the
+safety rules are the same everywhere. ELVIS says which AI model it runs on if
+asked.
+
+In apps that support it (MCP *elicitation*), `ask_user` shows the question as a
+form with the choices and a box for an answer in the person's own words. In
+apps that don't, it tells the AI to ask in chat with lettered options, so a
+reply of "B" is enough. The `elvis` prompt (in Claude Desktop: the **+** menu,
+"Talk to ELVIS") starts a conversation with ELVIS.
+
 ## What an agent can do
 
 | Tool | Does |
 |---|---|
 | `station` | Describes the station: instruments, parameters with units and limits, operations and whether they change the instrument, who has control |
 | `guide` | Returns the guide to writing a run script |
+| `docs` | Lists, opens and searches FLEX's documentation and each installed app's guide and README |
+| `ask_user` | Asks the person a multiple-choice question |
 | `read_parameter` | Reads one parameter |
 | `read_operation` | Calls an operation that only reads |
 | `submit_run` | Submits a script. It waits for a person's approval |
@@ -88,7 +111,7 @@ pip install -e "$env:LOCALAPPDATA\flex\src\packages\flex-mcp"
 Then register the server with the assistant. For Claude Code:
 
 ```powershell
-claude mcp add flex -- flex-mcp
+claude mcp add elvis -- flex-mcp
 ```
 
 For Claude Desktop, or any client configured with JSON:
@@ -96,7 +119,7 @@ For Claude Desktop, or any client configured with JSON:
 ```json
 {
   "mcpServers": {
-    "flex": { "command": "flex-mcp" }
+    "elvis": { "command": "flex-mcp" }
   }
 }
 ```
@@ -142,7 +165,7 @@ record the current."*
    result and the experiment ID.
 
 On the station, the agent appears in the Clients list as
-"AI agent (flex-mcp)", its run is marked as coming from an AI agent, and
+"ELVIS (AI agent)", its run is marked as coming from an AI agent, and
 every write the run makes appears in the Activity list like any other.
 
 ## Before using it on real instruments

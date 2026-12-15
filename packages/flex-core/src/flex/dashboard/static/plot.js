@@ -48,6 +48,22 @@ const tickText = (t) => {
   return s.replace("-", "−");
 };
 
+// a range with the user's limits put in: lim is [lo, hi] in the data's own units, either one null for auto
+function withLim(r, lim, k) {
+  if (!lim) return r;
+  const lo = Number.isFinite(lim[0]) ? lim[0] / k : r[0], hi = Number.isFinite(lim[1]) ? lim[1] / k : r[1];
+  return lo < hi ? [lo, hi] : r;
+}
+
+// draw inside the frame only, so set limits cut the data at the axes
+function clipTo(x, f, draw) {
+  const r = new Path2D();  // its own path: the one being drawn stays as it is
+  r.rect(f.P.l, f.P.t, f.W, f.Hh);
+  x.save(); x.clip(r);
+  draw();
+  x.restore();
+}
+
 function padRange(lo, hi, frac = 0.06) {
   if (!isFinite(lo) || !isFinite(hi)) return [-1, 1];
   if (hi - lo <= Math.abs(hi) * 1e-12) { const d = Math.abs(hi) * 0.05 || 1; return [lo - d, hi + d]; }
@@ -90,7 +106,7 @@ function linePlot(c, series, opt = {}) {
   const all = (k) => series.flatMap(s => s[k]).filter(Number.isFinite);
   const xs = all("x"), ys = all("y");
   const sx = siScale(Math.max(...xs.map(Math.abs)), opt.xunit || ""), sy = siScale(Math.max(...ys.map(Math.abs)), opt.yunit || "");
-  const xr = padRange(Math.min(...xs) / sx.k, Math.max(...xs) / sx.k, 0.02), yr = padRange(Math.min(...ys) / sy.k, Math.max(...ys) / sy.k);
+  const xr = withLim(padRange(Math.min(...xs) / sx.k, Math.max(...xs) / sx.k, 0.02), opt.xlim, sx.k), yr = withLim(padRange(Math.min(...ys) / sy.k, Math.max(...ys) / sy.k), opt.ylim, sy.k);
   const P = { l: 62, r: series.length > 1 ? 120 : 18, t: 12, b: 40 };
   const f = frame(g, P, xr, yr, label(opt.xname || "x", sx.unit), label(opt.yname || (series.length === 1 ? series[0].name : "y"), sy.unit));
   const x = g.x;
@@ -105,8 +121,10 @@ function linePlot(c, series, opt = {}) {
       started ? x.lineTo(f.X(a / sx.k), f.Y(v / sy.k)) : x.moveTo(f.X(a / sx.k), f.Y(v / sy.k));
       started = true;
     });
-    x.stroke();
-    if (s.y.length <= 60) s.y.forEach((v, i) => { if (Number.isFinite(v)) { x.beginPath(); x.arc(f.X(s.x[i] / sx.k), f.Y(v / sy.k), 2.4, 0, 7); x.fill(); } });
+    clipTo(x, f, () => {
+      x.stroke();
+      if (s.y.length <= 60) s.y.forEach((v, i) => { if (Number.isFinite(v)) { x.beginPath(); x.arc(f.X(s.x[i] / sx.k), f.Y(v / sy.k), 2.4, 0, 7); x.fill(); } });
+    });
     if (series.length > 1) { x.font = `12px ${cssVar("--ui")}`; x.fillRect(g.w - P.r + 10, P.t + 6 + k * 16, 14, 2); x.fillText(s.name, g.w - P.r + 30, P.t + 11 + k * 16); }
   });
   return out;
@@ -151,7 +169,7 @@ function tracesPlot(c, o) {
   const sx = siScale(Math.max(Math.abs(x0), Math.abs(x1)), o.xunit || ""), sy = siScale(Math.max(Math.abs(y0), Math.abs(y1)), o.yunit || "");
   const sc = siScale(Math.max(Math.abs(o.crange[0]), Math.abs(o.crange[1])), o.cunit || "");
   const P = { l: 66, r: 92, t: 12, b: 40 };
-  const f = frame(g, P, padRange(x0 / sx.k, x1 / sx.k, 0.02), padRange(y0 / sy.k, y1 / sy.k), label(o.xname, sx.unit), label(o.yname, sy.unit));
+  const f = frame(g, P, withLim(padRange(x0 / sx.k, x1 / sx.k, 0.02), o.xlim, sx.k), withLim(padRange(y0 / sy.k, y1 / sy.k), o.ylim, sy.k), label(o.xname, sx.unit), label(o.yname, sy.unit));
   const x = g.x, [c0, c1] = o.crange;
   o.groups.forEach((s, k) => {
     x.beginPath();
@@ -164,7 +182,7 @@ function tracesPlot(c, o) {
     });
     x.strokeStyle = cmap(VIRIDIS, c1 > c0 ? (s.c - c0) / (c1 - c0) : 0.5);
     x.lineWidth = k === o.groups.length - 1 && o.live ? 2 : 1;
-    x.stroke();
+    clipTo(x, f, () => x.stroke());
   });
   colorbar(g, P, c0 / sc.k, c1 / sc.k, VIRIDIS, label(o.cname, sc.unit));
   return { f, sx, sy };
@@ -183,14 +201,16 @@ function mapPlot(c, o) {
   const P = { l: 66, r: 92, t: 12, b: 40 };
   const half = (r, n) => n > 1 ? (r[1] - r[0]) / (n - 1) / 2 : Math.abs(r[0]) * 0.05 || 0.5;
   const hx = half(o.xrange, o.nx), hy = half(o.yrange, o.ny);
-  const xr = [(o.xrange[0] - hx) / sx.k, (o.xrange[1] + hx) / sx.k], yr = [(o.yrange[0] - hy) / sy.k, (o.yrange[1] + hy) / sy.k];
+  const xr = withLim([(o.xrange[0] - hx) / sx.k, (o.xrange[1] + hx) / sx.k], o.xlim, sx.k), yr = withLim([(o.yrange[0] - hy) / sy.k, (o.yrange[1] + hy) / sy.k], o.ylim, sy.k);
   let f = frame(g, P, xr, yr, "", "");
-  for (const [a, b, v] of o.pts) {
-    if (!Number.isFinite(v)) continue;
-    g.x.fillStyle = cmap(map, hi > lo ? (v - lo) / (hi - lo) : 0.5);
-    const xa = f.X((a - hx) / sx.k), xb = f.X((a + hx) / sx.k), ya = f.Y((b + hy) / sy.k), yb = f.Y((b - hy) / sy.k);
-    g.x.fillRect(xa, ya, xb - xa + .6, yb - ya + .6);
-  }
+  clipTo(g.x, f, () => {
+    for (const [a, b, v] of o.pts) {
+      if (!Number.isFinite(v)) continue;
+      g.x.fillStyle = cmap(map, hi > lo ? (v - lo) / (hi - lo) : 0.5);
+      const xa = f.X((a - hx) / sx.k), xb = f.X((a + hx) / sx.k), ya = f.Y((b + hy) / sy.k), yb = f.Y((b - hy) / sy.k);
+      g.x.fillRect(xa, ya, xb - xa + .6, yb - ya + .6);
+    }
+  });
   f = frame(g, P, xr, yr, label(o.xname, sx.unit), label(o.yname, sy.unit));  // ticks over the cells
   colorbar(g, P, lo / sv.k, hi / sv.k, map, label(o.vname, sv.unit));
   return { f, sx, sy };

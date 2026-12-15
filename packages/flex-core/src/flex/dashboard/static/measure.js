@@ -3,7 +3,7 @@
 // a Scan's axes (outer first) and measured columns, or a plain measurement's columns.
 "use strict";
 
-const meas = { run: "", list: [], id: "", follow: true, rows: [], first: 0, mode: "traces", y: "", x: "", cut: -1, hover: null, drawn: null, bar: "" };
+const meas = { limOpen: false, run: "", list: [], id: "", follow: true, rows: [], first: 0, mode: "traces", y: "", x: "", cut: -1, hover: null, drawn: null, bar: "" };
 const enc = encodeURIComponent;
 
 function measReset(run) {
@@ -76,10 +76,54 @@ function measPlan(m) {
 const yKey = () => `flex-live-y:${runName(live.rec || {}) || "run"}`;
 const xKey = () => `flex-live-x:${runName(live.rec || {}) || "run"}`;
 
+// what the plot's x and y are in the current mode
+function axesOf(plan, yc) {
+  if (plan.kind !== "grid") return { x: plan.x, y: yc };
+  if (meas.mode === "map") return { x: plan.inner, y: plan.outer };
+  if (meas.mode === "cut") return { x: plan.outer, y: yc };
+  return { x: plan.inner, y: yc };
+}
+
+// set axis limits, per script and per pair of columns: [lo, hi] in the column's unit, null = automatic
+const limKey = (ax) => `flex-live-lim:${runName(live.rec || {}) || "run"}:${meas.mode}:${ax.x.name}:${ax.y.name}`;
+function getLim(ax) {
+  try { const l = JSON.parse(localStorage.getItem(limKey(ax))); if (l?.x && l?.y) return l; } catch (e) { /* none kept */ }
+  return { x: [null, null], y: [null, null] };
+}
+const limSet = (l) => [...l.x, ...l.y].some(v => v !== null);
+
+function limRow(ax) {
+  const l = getLim(ax);
+  const box = (a, i) => `<input class="lim-in" data-a="${a}" data-i="${i}" value="${l[a][i] === null ? "" : esc(fmtText(l[a][i], "").trim())}" placeholder="auto" spellcheck="false">`;
+  const unit = (c) => c.unit ? ` ${esc(c.unit)}` : "";
+  return `<span><b>x</b> ${box("x", 0)} to ${box("x", 1)}${unit(ax.x)}</span><span><b>y</b> ${box("y", 0)} to ${box("y", 1)}${unit(ax.y)}</span>
+    <button class="btn small" id="m-auto">Automatic</button><span class="faint">blank is automatic · 100m, 1e-3 and 2 k work · kept for this script</span>`;
+}
+
+function bindLim(ax) {
+  for (const el of document.querySelectorAll(".lim-in")) {
+    el.addEventListener("change", () => {
+      const l = getLim(ax), a = el.dataset.a, i = +el.dataset.i, text = el.value.trim();
+      let v = null;
+      if (text) {
+        const p = parseValue(text, { unit: ax[a].unit, limits: { min: -Infinity, max: Infinity } });
+        if (typeof p.value !== "number" || p.error) { el.classList.add("bad"); return; }
+        v = p.value;
+      }
+      el.classList.remove("bad");
+      l[a][i] = v;
+      if (limSet(l)) localStorage.setItem(limKey(ax), JSON.stringify(l)); else localStorage.removeItem(limKey(ax));
+      meas.bar = ""; measDraw();
+    });
+    el.addEventListener("keydown", (e) => { if (e.key === "Enter") el.blur(); });
+  }
+  $("#m-auto")?.addEventListener("click", () => { localStorage.removeItem(limKey(ax)); meas.bar = ""; measDraw(); });
+}
+
 function measBox() {
   meas.bar = "";  // a fresh box: its toolbar is built again
   return `<div class="box" id="meas"><h2 id="m-title">Measurement<span class="r" id="m-count"></span></h2>
-    <div class="tbar" id="m-bar"></div><canvas class="plot" id="mplot" style="height:380px"></canvas><div class="why" id="m-why"></div></div>`;
+    <div class="tbar" id="m-bar"></div><div class="tbar lims" id="m-lim" style="display:none"></div><canvas class="plot" id="mplot" style="height:380px"></canvas><div class="why" id="m-why"></div></div>`;
 }
 
 // the toolbar, rebuilt only when what it offers changes
@@ -97,7 +141,8 @@ function measBar(m, plan) {
   const innerVals = grid ? (plan.inner.values || [...new Set(meas.rows.map(r => r[plan.idx(plan.inner)]))].filter(Number.isFinite).sort((a, b) => a - b)) : [];
   if (grid && (meas.cut < 0 || meas.cut >= innerVals.length)) meas.cut = Math.floor(innerVals.length / 2);
   innerVals.plan = plan;
-  const key = JSON.stringify([m.id, meas.list.length, ys, meas.mode, meas.x, meas.y, innerVals.length, meas.follow]);
+  const ax = axesOf(plan, plan.ys.find(c => c.name === meas.y) || plan.ys[0]), lim = getLim(ax);
+  const key = JSON.stringify([m.id, meas.list.length, ys, meas.mode, meas.x, meas.y, innerVals.length, meas.follow, meas.limOpen, limKey(ax), lim]);
   if (key === meas.bar) return innerVals;
   meas.bar = key;
   const pick = meas.list.length > 1 ? `<label>measurement <select id="m-sel">${meas.list.map((x, i) => `<option value="${esc(x.id)}" ${x.id === m.id ? "selected" : ""}>${i + 1}. ${esc(x.name || x.id)}</option>`).join("")}</select></label>` : "";
@@ -105,7 +150,13 @@ function measBar(m, plan) {
   const xsel = plan.xs ? `<label>x <select id="m-x">${plan.xs.map(c => `<option value="${esc(c.name)}" ${c.name === plan.x.name ? "selected" : ""}>${esc(label(c.name, c.unit))}</option>`).join("")}</select></label>` : "";
   const ysel = `<label>y <select id="m-y">${plan.ys.map(c => `<option value="${esc(c.name)}" ${c.name === meas.y ? "selected" : ""}>${esc(label(c.name, c.unit))}</option>`).join("")}</select></label>`;
   const cut = grid && meas.mode === "cut" ? `<label>at ${esc(plan.inner.name)} <select id="m-cut">${innerVals.map((v, i) => `<option value="${i}" ${i === meas.cut ? "selected" : ""}>${esc(fmtText(v, plan.inner.unit))}</option>`).join("")}</select></label>` : "";
-  $("#m-bar").innerHTML = `${pick}${tabs}${xsel}${ysel}${cut}<span class="readout" id="m-read">hover the plot to read values</span>`;
+  const axes = `<button class="btn small${meas.limOpen || limSet(lim) ? " on" : ""}" id="m-axes" title="Set the axis limits">Axes${limSet(lim) ? " · set" : ""}</button>`;
+  $("#m-bar").innerHTML = `${pick}${tabs}${xsel}${ysel}${cut}${axes}<span class="readout" id="m-read">hover the plot to read values</span>`;
+  const row = $("#m-lim");
+  row.style.display = meas.limOpen ? "" : "none";
+  row.innerHTML = meas.limOpen ? limRow(ax) : "";
+  if (meas.limOpen) bindLim(ax);
+  $("#m-axes").addEventListener("click", () => { meas.limOpen = !meas.limOpen; meas.bar = ""; measDraw(); if (meas.limOpen) $(".lim-in")?.focus(); });
   $("#m-sel")?.addEventListener("change", (e) => { const last = meas.list.at(-1)?.id; meas.follow = e.target.value === last; meas.id = ""; meas.rows = []; meas.first = 0; measPollAndDraw(e.target.value); });
   $("#m-mode")?.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { meas.mode = b.dataset.m; measDraw(); } });
   $("#m-x")?.addEventListener("change", (e) => { meas.x = e.target.value; localStorage.setItem(xKey(), meas.x); measDraw(); });
@@ -140,6 +191,11 @@ function measDraw() {
   $("#m-title").firstChild.nodeValue = `Measurement ${m.name ? `“${m.name}”` : ""} `;
   $("#m-count").textContent = `${m.count.toLocaleString()} rows${p ? ` of ${p.total.toLocaleString()}` : ""}${m.dropped ? ` · ${m.dropped} not shown` : ""}${m.ended ? (m.aborted ? " · stopped" : " · finished") : " · recording"}`;
   const yc = plan.ys.find(c => c.name === meas.y) || plan.ys[0], yi = plan.idx(yc), c = $("#mplot");
+  const ax = axesOf(plan, yc), lim = getLim(ax);
+  // a scan's axis spans its declared values from the start, not just the points so far
+  const full = (col) => (col.values ? extent(col.values) : null);
+  const xlim = lim.x[0] === null && lim.x[1] === null && ax.x.values ? full(ax.x) : lim.x;
+  const L = { xlim, ylim: lim.y };
   let why = "";
   if (plan.kind === "grid") {
     const oi = plan.idx(plan.outer), ii = plan.idx(plan.inner);
@@ -157,23 +213,23 @@ function measDraw() {
         if (!g || g.c !== r[oi]) { g = { c: r[oi], x: [], y: [] }; groups.push(g); }
         g.x.push(r[ii]); g.y.push(r[yi]);
       }
-      meas.drawn = groups.length ? tracesPlot(c, { groups, crange, live: !m.ended, xname: plan.inner.name, xunit: plan.inner.unit, yname: yc.name, yunit: yc.unit, cname: plan.outer.name, cunit: plan.outer.unit }) : null;
+      meas.drawn = groups.length ? tracesPlot(c, { ...L, groups, crange, live: !m.ended, xname: plan.inner.name, xunit: plan.inner.unit, yname: yc.name, yunit: yc.unit, cname: plan.outer.name, cunit: plan.outer.unit }) : null;
       why = `<b>x</b> is the inner axis of the scan (${esc(plan.inner.name)}), <b>one trace per value of the outer axis</b> (${esc(plan.outer.name)}, coloured by the bar), <b>y</b> is ${esc(yc.name)}. Nothing was configured: it comes from the columns the script declared.`;
     } else if (meas.mode === "map") {
       const ivals = plan.inner.values || innerVals;
-      meas.drawn = rows.length ? mapPlot(c, { pts: rows.map(r => [r[ii], r[oi], r[yi]]), xrange: extent(ivals), yrange: crange, nx: ivals.length, ny: ovals.length,
+      meas.drawn = rows.length ? mapPlot(c, { ...L, xlim: lim.x, pts: rows.map(r => [r[ii], r[oi], r[yi]]), xrange: extent(ivals), yrange: crange, nx: ivals.length, ny: ovals.length,
         xname: plan.inner.name, xunit: plan.inner.unit, yname: plan.outer.name, yunit: plan.outer.unit, vname: yc.name, vunit: yc.unit }) : null;
       why = `The same rows as a map: ${esc(plan.inner.name)} across, ${esc(plan.outer.name)} up, ${esc(yc.name)} as colour. Points not measured yet stay blank. A quantity that changes sign gets a diverging scale.`;
     } else {
       const at = innerVals[meas.cut];
       const pts = rows.filter(r => r[ii] === at);
-      meas.drawn = pts.length ? linePlot(c, [{ x: pts.map(r => r[oi]), y: pts.map(r => r[yi]), name: yc.name }], { xname: plan.outer.name, xunit: plan.outer.unit, yname: `${yc.name} at ${plan.inner.name} = ${fmtText(at, plan.inner.unit)}`, yunit: yc.unit }) : null;
+      meas.drawn = pts.length ? linePlot(c, [{ x: pts.map(r => r[oi]), y: pts.map(r => r[yi]), name: yc.name }], { ...L, xname: plan.outer.name, xunit: plan.outer.unit, yname: `${yc.name} at ${plan.inner.name} = ${fmtText(at, plan.inner.unit)}`, yunit: yc.unit }) : null;
       why = `A cut through the map along the outer axis: how ${esc(yc.name)} depends on ${esc(plan.outer.name)} at one value of ${esc(plan.inner.name)}. It grows by one point per outer step.`;
     }
     if (plan.fixed.length) why += ` More than two axes: showing the slice the scan is in now (${plan.fixed.map(a => esc(a.name)).join(", ")} at the latest value).`;
   } else {
     const xi = plan.idx(plan.x);
-    meas.drawn = meas.rows.length ? linePlot(c, [{ x: meas.rows.map(r => r[xi]), y: meas.rows.map(r => r[yi]), name: yc.name }], { xname: plan.x.name, xunit: plan.x.unit, yname: yc.name, yunit: yc.unit }) : null;
+    meas.drawn = meas.rows.length ? linePlot(c, [{ x: meas.rows.map(r => r[xi]), y: meas.rows.map(r => r[yi]), name: yc.name }], { ...L, xname: plan.x.name, xunit: plan.x.unit, yname: yc.name, yunit: yc.unit }) : null;
     why = plan.kind === "line"
       ? `<b>x</b> is the scan's axis (${esc(plan.x.name)}), <b>y</b> is ${esc(yc.name)}.`
       : `A measurement without declared axes: any column against any other, joined in the order they were recorded. <b>x</b> is ${esc(plan.x.name)}, <b>y</b> ${esc(yc.name)}; pick others above.`;

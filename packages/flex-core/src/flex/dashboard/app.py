@@ -1,8 +1,8 @@
 """The dashboard's HTTP API, served by the FLEX process (see :mod:`flex.host`).
 
-The Station tab connects to this PC's station server or any other PC's,
-builds instrument panels from its ``describe``, and bridges its event stream
-to the browser over a WebSocket.
+The page (``index.html`` and the scripts in ``static/``) connects to this PC's
+station server or any other PC's, builds the Bench from its ``describe``, and
+gets its event stream over a WebSocket.
 """
 
 from __future__ import annotations
@@ -33,6 +33,8 @@ from flex.runner import RunClient
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 _LOCAL_NAMES = {"127.0.0.1", "localhost", "::1"}  # as urlsplit reports them
 _HOST = re.compile(r"^[\w.\-]+$")
+_STATIC = {"js": "text/javascript", "css": "text/css"}
+_STATIC_NAME = re.compile(r"^[\w\-]+\.(js|css)$")
 
 
 class ConfigText(BaseModel):
@@ -362,8 +364,25 @@ def create_app(host: Host | None = None) -> FastAPI:
     def icon():
         return Response(files("flex.dashboard").joinpath("icon.png").read_bytes(), media_type="image/png")
 
+    @app.get("/{name}.svg")
+    def logo(name: str):
+        if name not in ("logo", "logo-dark"):
+            raise HTTPException(404, "Not found")
+        return Response(files("flex.dashboard").joinpath(f"{name}.svg").read_bytes(),
+                        media_type="image/svg+xml")
+
+    @app.get("/static/{name}")
+    def static(name: str):
+        """The page's scripts and styles. Revalidated on every load, so an update shows at once."""
+        kind = _STATIC.get(name.rpartition(".")[2])
+        source = files("flex.dashboard").joinpath("static", name)
+        if not kind or not _STATIC_NAME.match(name) or not source.is_file():
+            raise HTTPException(404, "Not found")
+        return Response(source.read_bytes(), media_type=kind, headers={"Cache-Control": "no-cache"})
+
     @app.get("/", response_class=HTMLResponse)
     def index():
-        return files("flex.dashboard").joinpath("index.html").read_text(encoding="utf-8")
+        page = files("flex.dashboard").joinpath("index.html").read_text(encoding="utf-8")
+        return page.replace("__VERSION__", flex_version)
 
     return app

@@ -178,6 +178,65 @@ class LockinStream:
         return StreamMessage(topic, header, data, missed)
 
 
+def open_stream(lockin: Any, *topics: str, timeout: float = 5.0) -> LockinStream:
+    """Subscribe to a lock-in's live data, given the lock-in itself: a :class:`Lockin`
+    or the station's ``station.lockin`` in a run script (the stream is read-only, and
+    the run runs on the station's PC, where the lock-in's address points)."""
+    return LockinStream(lockin.get_stream_address(), topics or ("results",), timeout=timeout)
+
+
+@dataclass
+class Block:
+    """The input and output of one acquisition block: AI and AO buffers with the same
+    start time (the lock-in gives both the block's ``t0``)."""
+
+    ai: StreamMessage
+    ao: StreamMessage
+
+    def iv(self, ai: int, ao: int, points: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """(AO values, AI values) of one channel each, averaged down to ``points`` per
+        block if given: the points of an I-V curve, measured against what was applied."""
+        x, y = self.ao.channel(ao), self.ai.channel(ai)
+        return (_reduce(x, points), _reduce(y, points)) if points else (x, y)
+
+
+class BlockPairer:
+    """Pairs ``waveforms.ai`` and ``waveforms.ao`` messages by their start time. Feed it
+    every message; it returns a :class:`Block` when both halves of one have arrived."""
+
+    def __init__(self, keep: int = 32):
+        self._waiting: dict[tuple[str, Any], StreamMessage] = {}
+        self._keep = keep
+
+    def add(self, message: StreamMessage) -> Block | None:
+        side = {"waveforms.ai": "ai", "waveforms.ao": "ao"}.get(message.topic)
+        if side is None:
+            return None
+        t0 = message.header.get("t0")
+        other = self._waiting.pop(("ao" if side == "ai" else "ai", t0), None)
+        if other is None:
+            self._waiting[(side, t0)] = message
+            while len(self._waiting) > self._keep:  # the other half was missed: forget it
+                self._waiting.pop(next(iter(self._waiting)))
+            return None
+        return Block(ai=message, ao=other) if side == "ai" else Block(ai=other, ao=message)
+
+
+def state_name(message: StreamMessage) -> str | None:
+    """The state a ``state`` message reports (``"sweeping"``, ``"idle"``...)."""
+    data = message.data
+    if isinstance(data, dict):
+        data = _first(data, "State", "state", "value")
+    return str(data).lower() if data is not None else None
+
+
+def _reduce(values: np.ndarray, points: int) -> np.ndarray:
+    """Average consecutive samples down to ``points`` values."""
+    points = max(1, min(points, values.size))
+    usable = values.size - values.size % points
+    return values[:usable].reshape(points, -1).mean(axis=1)
+
+
 def _samples(raw: bytes, header: dict) -> np.ndarray:
     values = np.frombuffer(raw, dtype="<f8")
     channels = _first(header, "channels", "Channels", "channel")

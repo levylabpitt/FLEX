@@ -100,6 +100,32 @@ Topics: `state`, `results`, `waveforms.ai`, `waveforms.ao`, `sweep.ai`,
 `sweep.ao`, `sweep.x`, `sweep.y` (`waveforms` and `sweep` are the groups).
 Only one lock-in per PC can stream, since the port is fixed.
 
+**Watching it live.** A window with the latest AI buffer and either each
+channel's mean over time or, with `--iv`, an I-V curve drawn as the sweep runs
+(AI against AO, from the AI and AO buffers of the same block):
+
+```powershell
+python -m flex_drivers.levylab.lockin_live --iv 1 1
+```
+
+`--host` for a lock-in on another PC, `--points` for I-V points per buffer.
+It only reads.
+
+**In a run script** (and so for ELVIS), the stream is opened from the
+station's lock-in, and `BlockPairer` matches AI and AO buffers:
+
+```python
+from flex_drivers.levylab.lockin_stream import BlockPairer, open_stream
+
+with open_stream(station.lockin, "waveforms", "sweep") as live:
+    pairs = BlockPairer()
+    ...
+    if (block := pairs.add(live.receive(timeout=5))) is not None:
+        volts, signal = block.iv(ai=1, ao=1, points=20)
+```
+
+The full example is in the `flex-run` guide that ELVIS reads.
+
 ## Non-IF instruments
 
 Nothing requires the Instrument Framework: a plain VISA/serial instrument

@@ -127,10 +127,73 @@ minutes until the instrument is done, prefer the starting call and a polling
 loop: while one call to an instrument is in flight, nothing else reaches
 that instrument, including your own cleanup after an abort.
 
+## Live data from the LevyLab lock-in
+
+The Multichannel Lock-in (3.11 and later; `station.lockin.get_stream_info()`
+answers if it has one) publishes its data as it is taken: `state`, `results`
+(X, Y, R, θ, Mean at the output rate), `waveforms.ai` / `waveforms.ao` (every
+raw buffer, ~13 kHz) and, once a sweep has ended, `sweep.ai/ao/x/y`. Read it in
+a run instead of polling `getResults` in a loop. It only reads.
+
+```python
+import time
+
+import numpy as np
+
+from flex import Experiment
+from flex_drivers.levylab.lockin_stream import BlockPairer, open_stream
+
+
+def run(station, ai=1, ao=1, start=0.0, stop=0.5, sweep_time=20.0, points_per_buffer=20):
+    lockin = station.lockin
+    config = {"sweepTime": sweep_time, "initialWaitTime": 1, "returnToStart": False,
+              "sweepChannels": [{"Enable?": True, "Channel": ao, "Start": start, "End": stop,
+                                 "Pattern": "Ramp /", "Table": []}]}
+    with Experiment(name="I-V") as exp, open_stream(lockin, "waveforms", "sweep") as live:
+        exp.add_instrument(lockin)
+        pairs, volts, signal = BlockPairer(), [], []
+        if lockin.get_state() == "idle":
+            lockin.set_state("start")
+        lockin.set_sweep(config)
+        time.sleep(0.5)
+        lockin.set_state("start sweep")
+        deadline = time.monotonic() + sweep_time + 60
+        try:
+            while True:
+                message = live.receive(timeout=deadline - time.monotonic())
+                if message is None:
+                    raise TimeoutError("the sweep did not end in time")
+                if message.topic == "sweep.ai":          # the sweep has ended
+                    break
+                if (block := pairs.add(message)) is not None:
+                    v, i = block.iv(ai, ao, points_per_buffer)
+                    volts += v.tolist(); signal += i.tolist()
+            with exp.measurement("I-V") as m:
+                m.add_array("ao_V", np.array(volts)); m.add_array("ai_V", np.array(signal))
+            print(f"{len(volts)} points, missed {live.missed} messages", flush=True)
+        finally:
+            lockin.set_ao_dc(ao, 0.0)
+    return {"ao_V": volts, "ai_V": signal}
+```
+
+- Open it with `open_stream(station.lockin, topics...)`, in a `with`, so it
+  closes. Every wait on it has a timeout (`receive(timeout=...)`,
+  `wait_for(topic, timeout=...)`, `collect(seconds)`).
+- `message.data` is an array (channels, samples) for waveforms and sweeps, JSON
+  for `state` and `results`; `message.channel(1)` picks a channel,
+  `message.times()` gives Unix times from the lock-in's own clock, for lining
+  data up with something else that moves (a stage, a field). `BlockPairer`
+  matches each AI buffer with the AO buffer of the same block.
+- `live.missed` counts dropped messages; report it if it is not 0.
+- The data comes back when the run ends, not while it runs: the user can watch
+  it live with `python -m flex_drivers.levylab.lockin_live --iv 1 1` on the lab
+  PC. Tell them so when a sweep takes long.
+
 ## Do not
 
 - Do not go around the station: no `pyvisa`, `serial` or sockets, and no
-  driver classes constructed in the script. Use `station`.
+  driver classes constructed in the script. Use `station`. (The lock-in's
+  stream, opened with `open_stream(station.lockin, ...)`, is the exception.)
 - Do not write an endless loop. Every loop has a bound or a timeout.
 - Do not catch an error and carry on as if the point was measured. Let it
   end the run; a failed run is safe and visible.

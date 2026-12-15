@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 from typing import Any, Literal
 
+from flex.instrument import local
 from flex.protocols import ZMQInstrument
 from flex_drivers.levylab.lockin_stream import STREAM_PORT, LockinStream
 
@@ -235,17 +236,23 @@ class Lockin(ZMQInstrument):
         whether it is running. Subscribe with :meth:`stream`."""
         return self.call("getStreamInfo")
 
+    def get_stream_address(self, port: int | None = None) -> str:
+        """Where the lock-in publishes its live data (3.11+): its host, port 29169.
+        In a run script, open the stream with
+        ``flex_drivers.levylab.lockin_stream.open_stream(station.lockin, "waveforms")``."""
+        return f"{self._address.rsplit(':', 1)[0]}:{port or STREAM_PORT}"
+
+    @local
     def stream(self, *topics: str, port: int | None = None, timeout: float = 5.0) -> LockinStream:
         """Subscribe to the lock-in's live data (3.11+), e.g. ``stream("waveforms.ai")``.
 
         Topics: ``state``, ``results``, ``waveforms.ai``, ``waveforms.ao``, ``sweep.ai``,
         ``sweep.ao``, ``sweep.x``, ``sweep.y``; ``waveforms`` or ``sweep`` is the group.
-        Connects directly to the lock-in's PC (port 29169), so call it where that is
-        reachable: a run script or app, not through the station. Close it when done
-        (it is a context manager).
+        Connects directly to the lock-in's PC (port 29169). Through a station, use
+        ``open_stream(station.lockin, ...)`` instead. Close it when done (it is a
+        context manager).
         """
-        host = self._address.rsplit(":", 1)[0]
-        return LockinStream(f"{host}:{port or STREAM_PORT}", topics or ("results",), timeout=timeout)
+        return LockinStream(self.get_stream_address(port), topics or ("results",), timeout=timeout)
 
     def get_results(self) -> dict:
         return self.call("getResults")

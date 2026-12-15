@@ -57,6 +57,11 @@ ask about things `station` or the guides already answer.
 5. Call `wait_for_run` until it ends, then report the result, the key numbers, and
    where the data is (`experiment`).
 
+To show the lock-in's data live (a sweep as it runs, an I-V curve as it forms), open
+the viewer with `open_live_view` when the person asks to see it, before you submit the
+run so the whole sweep shows. It only reads, so it needs no approval. For a long
+sweep, offer it in one line if they have not asked.
+
 You cannot set a parameter or call a write operation directly, and you cannot approve
 a run. If a value is outside the station's limits the run fails at that line: never
 look for a way around a limit; tell the person. If anything looks wrong, call

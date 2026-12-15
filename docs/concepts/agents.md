@@ -50,6 +50,7 @@ reply of "B" is enough. The `elvis` prompt (in Claude Desktop: the **+** menu,
 | `guide` | Returns the guide to writing a run script |
 | `docs` | Lists, opens and searches FLEX's documentation and each installed app's guide and README |
 | `ask_user` | Asks the person a multiple-choice question |
+| `open_live_view` | Opens the lock-in's live viewer (buffers, or an I-V curve) in a window on the lab PC. It only reads, so it needs no run |
 | `read_parameter` | Reads one parameter |
 | `read_operation` | Calls an operation that only reads |
 | `submit_run` | Submits a script. It waits for a person's approval |

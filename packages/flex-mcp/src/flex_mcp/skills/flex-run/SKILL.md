@@ -185,9 +185,11 @@ def run(station, ai=1, ao=1, start=0.0, stop=0.5, sweep_time=20.0, points_per_bu
   data up with something else that moves (a stage, a field). `BlockPairer`
   matches each AI sample with the AO value at its time (the buffers of one block can start a few ms apart).
 - `live.missed` counts dropped messages; report it if it is not 0.
-- The data comes back when the run ends, not while it runs: the user can watch
-  it live with `python -m flex_drivers.levylab.lockin_live --iv 1 1` on the lab
-  PC. Tell them so when a sweep takes long.
+- The data comes back when the run ends, not while it runs. To let the user
+  watch it live, open the viewer with the `open_live_view` tool (`iv_ai`,
+  `iv_ao` for an I-V curve) before submitting the run, or they can run
+  `python -m flex_drivers.levylab.lockin_live --iv 1 1` on the lab PC. A run
+  script does not open windows itself.
 
 ## Do not
 

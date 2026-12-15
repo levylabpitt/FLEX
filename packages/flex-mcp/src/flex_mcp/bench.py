@@ -13,6 +13,11 @@ checks against its limits, and follows with the safe state if it fails.
 from __future__ import annotations
 
 import dataclasses
+import importlib.util
+import os
+import subprocess
+import sys
+import tempfile
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -20,6 +25,7 @@ from datetime import datetime
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from flex.client import RemoteStation
 from flex.config import FlexConfig, load_config
@@ -30,6 +36,10 @@ CLIENT = "ELVIS (AI agent)"
 ORIGIN = "mcp"
 #: Arrays longer than this are summarised instead of returned in full.
 LONGEST_ARRAY = 2000
+#: Live viewer windows open at once, and how long one has to fail before it counts as up.
+MAX_VIEWERS = 3
+VIEWER_STARTUP_S = 2.0
+_LOCAL = {"localhost", "127.0.0.1", "::1", "*", "0.0.0.0"}
 
 
 class Bench:
@@ -41,6 +51,7 @@ class Bench:
         self.station_address = station or f"tcp://127.0.0.1:{self.config.server.port}"
         self.runner_address = runner or f"tcp://127.0.0.1:{self.config.runner.port}"
         self.token = self.config.server.token if token is None else token
+        self._viewers: list[subprocess.Popen] = []
 
     # -- connections: one per request, so a restarted station is simply found again ----
 
@@ -131,6 +142,44 @@ class Bench:
             raise KeyError(f"No instrument '{name}' (the station has: "
                            f"{', '.join(station.instruments) or 'none'})")
         return station.instruments[name]
+
+    # -- windows on this PC -------------------------------------------------------------
+
+    def open_live_view(self, instrument: str = "", iv: tuple[int, int] | None = None,
+                       points: int = 20) -> dict[str, Any]:
+        """Open the lock-in's live viewer in a window on this PC. It only reads the lock-in's
+        stream, so it needs no run and no approval. ``iv=(ai, ao)`` plots AI ``ai``
+        against AO ``ao`` as a sweep runs."""
+        with self._station() as station:
+            if not instrument:
+                found = [n for n, i in station.instruments.items() if "get_stream_address" in i.methods()]
+                if not found:
+                    raise LookupError("this station has no lock-in with a live stream "
+                                      "(the LevyLab Multichannel Lock-in, 3.11 or later)")
+                if len(found) > 1:
+                    raise LookupError(f"the station has several lock-ins ({', '.join(found)}): say which")
+                instrument = found[0]
+            inst = self._instrument(station, instrument)
+            if "get_stream_address" not in inst.methods():
+                raise ValueError(f"{instrument} has no live stream to show")
+            address = inst.call("get_stream_address")
+        parts = urlsplit(address)
+        host, port = parts.hostname or "localhost", parts.port
+        station_host = urlsplit(self.station_address).hostname or "localhost"
+        if host in _LOCAL and station_host not in _LOCAL:
+            host = station_host  # "localhost" on the station's PC, which is another one
+        args = ["--host", host, "--port", str(port)]
+        if iv:
+            args += ["--iv", str(int(iv[0])), str(int(iv[1])), "--points", str(int(points))]
+        self._viewers = [v for v in self._viewers if v.poll() is None]
+        if len(self._viewers) >= MAX_VIEWERS:
+            raise RuntimeError(f"{len(self._viewers)} live viewers are already open; "
+                               "ask the user to close one first")
+        viewer = _launch_viewer(args)
+        self._viewers.append(viewer)
+        return {"opened": True, "instrument": instrument, "stream": f"tcp://{host}:{port}",
+                "showing": f"AI{iv[0]} against AO{iv[1]} (I-V)" if iv else "AI buffers and their means",
+                "note": "The window is on this PC's screen. It only reads; the user closes it."}
 
     # -- acting, through runs -----------------------------------------------------------
 
@@ -311,6 +360,30 @@ def _shorten(value: Any) -> Any:
             summary.update(min=min(numbers), max=max(numbers))
         return summary
     return value
+
+
+def _launch_viewer(args: list[str]) -> subprocess.Popen:
+    """Start the viewer as its own process, detached from this server: its output must
+    not reach the MCP connection (stdio), and it outlives a restart of the server. If
+    it fails to start, its error is raised here."""
+    for module in ("flex_drivers.levylab.lockin_live", "pyqtgraph", "PySide6"):
+        if importlib.util.find_spec(module) is None:
+            raise RuntimeError(f"the live viewer needs {module}; install FLEX's apps (flex-core[gui])")
+    log = Path(tempfile.gettempdir()) / f"flex-lockin-live-{os.getpid()}-{time.time_ns()}.log"
+    flags: dict[str, Any] = {}
+    if sys.platform == "win32":
+        flags["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        flags["start_new_session"] = True
+    with open(log, "wb") as out:
+        viewer = subprocess.Popen([sys.executable, "-m", "flex_drivers.levylab.lockin_live", *args],
+                                  stdin=subprocess.DEVNULL, stdout=out, stderr=out, **flags)
+    try:
+        viewer.wait(VIEWER_STARTUP_S)
+    except subprocess.TimeoutExpired:
+        return viewer  # still running: the window is up
+    error = log.read_text(errors="replace").strip().splitlines()
+    raise RuntimeError("the live viewer closed at once: " + (error[-1] if error else f"exit {viewer.returncode}"))
 
 
 def _docs_root() -> Path | None:

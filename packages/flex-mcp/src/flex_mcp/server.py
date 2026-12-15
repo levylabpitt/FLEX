@@ -96,6 +96,21 @@ def build(bench: Bench | None = None) -> MCPServer:
         app, and say which page the answer comes from."""
         return bench.docs(topic, query)
 
+    @server.tool()
+    @_explained
+    def open_live_view(instrument: str = "", iv_ai: int | None = None, iv_ao: int | None = None,
+                       points_per_buffer: int = 20) -> dict[str, Any]:
+        """Open the lock-in's live viewer in a window on this PC, when the user asks to see
+        the lock-in's data live (e.g. while a sweep runs). It only reads the lock-in's
+        stream: no run, no approval. Without iv_ai/iv_ao it shows the latest AI buffers and
+        each channel's mean over time; with both, an I-V curve, AI `iv_ai` against AO
+        `iv_ao`, drawn as the sweep runs. `instrument` only if the station has several
+        lock-ins. Open it before submitting the sweep's run, so the whole sweep shows."""
+        if (iv_ai is None) != (iv_ao is None):
+            raise ValueError("give both iv_ai and iv_ao for an I-V view, or neither")
+        iv = (iv_ai, iv_ao) if iv_ai is not None else None
+        return bench.open_live_view(instrument, iv, points_per_buffer)
+
     @server.prompt(title="Talk to ELVIS")
     def elvis(request: str = "") -> str:
         """Start a conversation with ELVIS, the lab's assistant, optionally with a request."""

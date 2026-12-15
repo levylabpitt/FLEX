@@ -19,43 +19,68 @@ from flex_drivers.levylab.lockin import Lockin
 from flex_drivers.levylab.lockin_live import LiveData
 from flex_drivers.levylab.lockin_stream import BlockPairer, StreamMessage, open_stream
 
+#: As measured on 3.11.0.108: 1000 samples at 13 kHz, AO buffers start 5.077 ms after AI ones.
+DT, SAMPLES, AO_DELAY = 7.69230768482078e-05, 1000, 5.077e-3
+T_START = 1797312184.691899
 
-def buffer(topic, t0, channels, values):
+
+def buffer(topic, t0, channels, values, dt=DT):
     data = np.asarray(values, dtype=float).reshape(len(channels), -1)
     side = topic.split(".")[-1]
-    header = {"t0": t0, "dt": 1e-3, "channels": [{side: c} for c in channels],
+    header = {"t0": t0, "dt": dt, "channels": [{side: c} for c in channels],
               "samples": data.shape[1], "seq": 0}
     return StreamMessage(topic, header, data)
 
 
-def test_ai_and_ao_buffers_pair_by_their_start_time():
+def sweep_stream(blocks, ao=lambda t: 0.5 * t, ai=lambda v: 2 * v):
+    """The messages of a sweep, AO buffer first as the lock-in sends them: AO is a ramp in
+    time, AI responds to it with ``ai(v)``, both read off the same clock."""
+    span = SAMPLES * DT
+    for k in range(blocks):
+        t_ai = T_START + k * span
+        t_ao = t_ai + AO_DELAY
+        ao_t = t_ao + DT * np.arange(SAMPLES) - T_START
+        ai_t = t_ai + DT * np.arange(SAMPLES) - T_START
+        yield buffer("waveforms.ao", t_ao, [1, 2], np.concatenate([ao(ao_t), -ao(ao_t)]))
+        yield buffer("waveforms.ai", t_ai, [1, 2], np.concatenate([0 * ai_t, ai(ao(ai_t))]))
+
+
+def test_ai_samples_are_matched_with_the_outputs_at_the_same_moments():
     pairs = BlockPairer()
-    ramp = np.linspace(0, 1, 100)
-    assert pairs.add(buffer("waveforms.ao", "2026-12-15T00:00:00Z", [1], ramp)) is None
-    assert pairs.add(buffer("waveforms.ai", "2026-12-15T00:00:01Z", [1], ramp)) is None
-    block = pairs.add(buffer("waveforms.ai", "2026-12-15T00:00:00Z", [1], 2 * ramp))
-    assert block is not None and block.ai.header["t0"] == block.ao.header["t0"]
-    v, i = block.iv(ai=1, ao=1, points=10)
-    assert len(v) == 10 and np.allclose(i, 2 * v)  # averaged down, still on the line
-    assert pairs.add(buffer("results", "x", [1], [0])) is None
+    blocks = [b for m in sweep_stream(5) if (b := pairs.add(m)) is not None]
+    assert len(blocks) == 4 and pairs.skipped == 1  # the first AI buffer starts before any AO
+    for block in blocks:
+        v, i = block.iv(ai=2, ao=1)
+        assert np.allclose(i, 2 * v)  # on the line: the 5 ms offset is taken out
+        v, i = block.iv(ai=2, ao=1, points=20)
+        assert len(v) == 20 and np.allclose(i, 2 * v)
+    assert pairs.add(buffer("results", None, [1], [0])) is None
 
 
-def test_an_unpaired_buffer_is_forgotten_eventually():
-    pairs = BlockPairer(keep=3)
-    for k in range(10):
-        pairs.add(buffer("waveforms.ai", f"t{k}", [1], [0.0, 1.0]))
-    assert len(pairs._waiting) == 3
+def test_pairing_on_equal_t0_alone_would_have_been_wrong():
+    """What the first version did, on the real offset: AI against the AO buffer with
+    the "same" block is off by 66 samples."""
+    messages = list(sweep_stream(2))
+    ao, ai = messages[2], messages[3]
+    assert not np.allclose(ai.channel(2), 2 * ao.channel(1))
+
+
+def test_an_ai_buffer_whose_outputs_were_missed_is_skipped():
+    pairs = BlockPairer()
+    messages = list(sweep_stream(6))
+    del messages[6]  # the AO buffer of block 3 is lost
+    blocks = [b for m in messages if (b := pairs.add(m)) is not None]
+    assert pairs.skipped == 3 and len(blocks) == 3
+    assert all(np.allclose(i, 2 * v) for i, v in (b.iv(2, 1)[::-1] for b in blocks))
 
 
 def test_the_live_iv_curve_builds_up_and_starts_over_with_a_sweep():
     live = LiveData(iv=(2, 1), points=5)
-    for k in range(4):
-        v = np.linspace(k, k + 1, 50)
-        live.add(buffer("waveforms.ao", f"t{k}", [1, 2], np.concatenate([v, -v])))
-        live.add(buffer("waveforms.ai", f"t{k}", [1, 2], np.concatenate([0 * v, 0.5 * v])))
-    assert len(live.iv_x) == 20 and np.allclose(live.iv_y, 0.5 * np.array(live.iv_x))
-    assert live.buffers == 4 and set(live.buffer) == {1, 2} and len(live.strip[2]) == 4
-    live.add(StreamMessage("state", {"seq": 1}, "sweeping"))
+    for message in sweep_stream(5):
+        live.add(message)
+    assert len(live.iv_x) == 4 * 5 and np.allclose(live.iv_y, 2 * np.array(live.iv_x))
+    assert live.buffers == 5 and set(live.buffer) == {1, 2} and len(live.strip[2]) == 5
+    live.add(StreamMessage("state", {"seq": 1}, {"state": "sweeping"}))
     assert live.iv_x == [] and live.sweeps == 1 and live.state == "sweeping"
 
 
@@ -98,16 +123,11 @@ class FakeSweepingLockin:
 
     def _publish(self):
         time.sleep(0.2)
-        for k in range(5):
-            ao = np.linspace(0.1 * k, 0.1 * (k + 1), 100)
-            t0 = f"2026-12-15T00:00:0{k}Z"
-            for topic, values in (("waveforms.ao", ao), ("waveforms.ai", 2 * ao)):
-                side = topic.split(".")[1]
-                header = {"t0": t0, "dt": 1e-3, "channels": [{side: 1}], "samples": 100, "seq": k}
-                self.pub.send_multipart([topic.encode(), json.dumps(header).encode(),
-                                         struct.pack("<100d", *values)])
-            time.sleep(0.02)
-        header = {"t0": "2026-12-15T00:00:05Z", "dt": 1e-3, "channels": [{"ai": 1}], "seq": 0}
+        for m in sweep_stream(5):  # AO ramp on AO1, AI2 = 2 x AO1, AO 5 ms behind AI
+            self.pub.send_multipart([m.topic.encode(), json.dumps(m.header).encode(),
+                                     struct.pack(f"<{m.data.size}d", *m.data.ravel())])
+            time.sleep(0.01)
+        header = {"t0": T_START + 5 * SAMPLES * DT, "dt": DT, "channels": [{"ai": 1}], "seq": 0}
         self.pub.send_multipart([b"sweep.ai", json.dumps(header).encode(), struct.pack("<2d", 0, 1)])
         self.state = "started"
 
@@ -132,11 +152,11 @@ def test_the_guides_example_run_records_an_iv_sweep(tmp_path, monkeypatch):
         lockin.get_stream_address = lambda port=None: f"tcp://127.0.0.1:{fake.port}"
         namespace: dict = {}
         exec(guide_example(), namespace)
-        result = namespace["run"](SimpleNamespace(lockin=lockin), sweep_time=0.1)
+        result = namespace["run"](SimpleNamespace(lockin=lockin), ai=2, ao=1, sweep_time=0.1)
     finally:
         lockin.close()
         fake.close()
-    assert len(result["ao_V"]) == 5 * 20
+    assert len(result["ao_V"]) == 4 * 20  # the first AI buffer starts before any AO one
     assert np.allclose(result["ai_V"], 2 * np.array(result["ao_V"]))
     assert fake.dc == {1: 0.0}  # the output went back to zero
     assert list((tmp_path / "data").rglob("*"))  # the experiment was recorded

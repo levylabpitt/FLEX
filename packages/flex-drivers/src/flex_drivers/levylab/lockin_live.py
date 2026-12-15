@@ -6,7 +6,7 @@
 
 The top plot is the latest AI buffer. The bottom one is each channel's mean over
 time or, with ``--iv AI AO``, the I-V curve: an AI channel against an AO channel,
-point by point as a sweep runs, from AI and AO buffers of the same block. The curve
+point by point as a sweep runs, each AI sample against the output at its time. The curve
 starts over when a sweep starts, or with Clear. Only reads: it changes nothing on
 the lock-in. Needs PySide6 and pyqtgraph (``flex-core[gui]``; the apps have them).
 """

@@ -183,7 +183,7 @@ def run(station, ai=1, ao=1, start=0.0, stop=0.5, sweep_time=20.0, points_per_bu
   for `state` and `results`; `message.channel(1)` picks a channel,
   `message.times()` gives Unix times from the lock-in's own clock, for lining
   data up with something else that moves (a stage, a field). `BlockPairer`
-  matches each AI buffer with the AO buffer of the same block.
+  matches each AI sample with the AO value at its time (the buffers of one block can start a few ms apart).
 - `live.missed` counts dropped messages; report it if it is not 0.
 - The data comes back when the run ends, not while it runs: the user can watch
   it live with `python -m flex_drivers.levylab.lockin_live --iv 1 1` on the lab

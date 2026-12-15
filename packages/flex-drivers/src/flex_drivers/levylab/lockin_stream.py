@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import deque
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -187,39 +188,72 @@ def open_stream(lockin: Any, *topics: str, timeout: float = 5.0) -> LockinStream
 
 @dataclass
 class Block:
-    """The input and output of one acquisition block: AI and AO buffers with the same
-    start time (the lock-in gives both the block's ``t0``)."""
+    """One AI buffer with what the outputs were at each of its samples' times."""
 
     ai: StreamMessage
-    ao: StreamMessage
+    #: the times (Unix s) and values of the AO buffers that cover this AI buffer
+    ao_times: np.ndarray
+    ao_values: dict[Any, np.ndarray]
+
+    def ao(self, channel: int) -> np.ndarray:
+        """AO ``channel``'s value at each AI sample's time."""
+        if channel not in self.ao_values:
+            raise KeyError(f"AO channel {channel} is not in the stream (it has {list(self.ao_values)})")
+        return np.interp(self.ai.times(), self.ao_times, self.ao_values[channel])
 
     def iv(self, ai: int, ao: int, points: int | None = None) -> tuple[np.ndarray, np.ndarray]:
-        """(AO values, AI values) of one channel each, averaged down to ``points`` per
-        block if given: the points of an I-V curve, measured against what was applied."""
-        x, y = self.ao.channel(ao), self.ai.channel(ai)
+        """(AO values, AI values) of one channel each, at the same times, averaged down
+        to ``points`` per buffer if given: the points of an I-V curve."""
+        x, y = self.ao(ao), self.ai.channel(ai)
         return (_reduce(x, points), _reduce(y, points)) if points else (x, y)
 
 
 class BlockPairer:
-    """Pairs ``waveforms.ai`` and ``waveforms.ao`` messages by their start time. Feed it
-    every message; it returns a :class:`Block` when both halves of one have arrived."""
+    """Matches each ``waveforms.ai`` buffer with the outputs at the same moments.
+
+    Feed it every message; it returns a :class:`Block` once the AO buffers covering an
+    AI buffer's time span have arrived. It goes by the buffers' times, not by equal
+    ``t0`` values: the AO and AI buffers of one block can start a few ms apart (5 ms
+    on 3.11.0.108), so an AI buffer usually needs the end of the previous AO buffer.
+    An AI buffer whose outputs were missed (a gap in the stream) is skipped.
+    """
 
     def __init__(self, keep: int = 32):
-        self._waiting: dict[tuple[str, Any], StreamMessage] = {}
-        self._keep = keep
+        self._ao: deque[StreamMessage] = deque(maxlen=keep)
+        self._ai: deque[StreamMessage] = deque(maxlen=keep)
+        self._ready: deque[Block] = deque()
+        self.skipped = 0
 
     def add(self, message: StreamMessage) -> Block | None:
-        side = {"waveforms.ai": "ai", "waveforms.ao": "ao"}.get(message.topic)
-        if side is None:
-            return None
-        t0 = message.header.get("t0")
-        other = self._waiting.pop(("ao" if side == "ai" else "ai", t0), None)
-        if other is None:
-            self._waiting[(side, t0)] = message
-            while len(self._waiting) > self._keep:  # the other half was missed: forget it
-                self._waiting.pop(next(iter(self._waiting)))
-            return None
-        return Block(ai=message, ao=other) if side == "ai" else Block(ai=other, ao=message)
+        if message.topic in ("waveforms.ai", "waveforms.ao") and _span(message) is not None:
+            (self._ai if message.topic == "waveforms.ai" else self._ao).append(message)
+            self._match()
+        return self._ready.popleft() if self._ready else None
+
+    def _match(self) -> None:
+        while self._ai:
+            ai = self._ai[0]
+            start, end, dt = _span(ai)
+            if not self._ao or _span(self._ao[-1])[1] < end - dt:
+                return  # its outputs have not all arrived yet
+            self._ai.popleft()
+            cover = [m for m in self._ao if _span(m)[1] >= start - dt and _span(m)[0] <= end + dt]
+            spans = [_span(m) for m in cover]
+            contiguous = all(b[0] - a[1] <= 2 * max(a[2], dt) for a, b in zip(spans, spans[1:], strict=False))
+            if not cover or spans[0][0] > start + dt or spans[-1][1] < end - dt or not contiguous:
+                self.skipped += 1
+                continue
+            times = np.concatenate([m.times() for m in cover])
+            values = {ch: np.concatenate([m.channel(ch) for m in cover])
+                      for ch in cover[0].channel_numbers}
+            self._ready.append(Block(ai=ai, ao_times=times, ao_values=values))
+
+
+def _span(message: StreamMessage) -> tuple[float, float, float] | None:
+    """(first sample time, last sample time, dt) of a waveform message, or None."""
+    if message.t0 is None or message.dt is None or not isinstance(message.data, np.ndarray):
+        return None
+    return message.t0, message.t0 + message.dt * (message.data.shape[-1] - 1), message.dt
 
 
 def state_name(message: StreamMessage) -> str | None:

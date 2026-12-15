@@ -102,7 +102,7 @@ Only one lock-in per PC can stream, since the port is fixed.
 
 **Watching it live.** A window with the latest AI buffer and either each
 channel's mean over time or, with `--iv`, an I-V curve drawn as the sweep runs
-(AI against AO, from the AI and AO buffers of the same block):
+(each AI sample against the AO value at its time, from the buffers' timestamps):
 
 ```powershell
 python -m flex_drivers.levylab.lockin_live --iv 1 1

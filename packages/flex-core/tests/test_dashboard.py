@@ -364,6 +364,28 @@ def test_the_icon_is_served(client):
     assert response.status_code == 200 and response.headers["content-type"] == "image/png"
 
 
+def test_the_logo_is_served(client):
+    for name in ("logo.svg", "logo-dark.svg"):
+        response = client.get("/" + name)
+        assert response.status_code == 200 and response.headers["content-type"] == "image/svg+xml"
+        assert response.text.startswith("<svg")
+    assert client.get("/other.svg").status_code == 404
+
+
+def test_the_page_loads_its_scripts_and_styles(client):
+    page = client.get("/").text
+    assert "__VERSION__" not in page  # every load asks for this version's files
+    for name in ("plot.js", "app.js", "bench.js", "runs.js", "setup.js", "flex.css"):
+        assert f"/static/{name}?v=" in page
+        response = client.get(f"/static/{name}")
+        assert response.status_code == 200 and response.headers["cache-control"] == "no-cache"
+    assert client.get("/static/app.js").headers["content-type"].startswith("text/javascript")
+    assert client.get("/static/flex.css").headers["content-type"].startswith("text/css")
+    # only the page's own scripts and styles, nothing else from the package
+    for path in ("/static/nope.js", "/static/app.py", "/static/..%2Fapp.py", "/static/..%5Capp.js"):
+        assert client.get(path).status_code == 404
+
+
 def test_the_opening_animation_plays_only_on_request(client):
     page = client.get("/").text
     assert 'has("splash")' in page  # only when the app asks, with /?splash=1

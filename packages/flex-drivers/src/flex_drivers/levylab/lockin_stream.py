@@ -1,0 +1,201 @@
+"""The Multichannel Lock-in's live data stream (3.11+): subscribe instead of polling.
+
+The lock-in publishes on a ZeroMQ XPUB socket, port 29169 (commands stay on 29170).
+Each message has three frames: the topic, a JSON header, and the data. ``state`` and
+``results`` data is JSON; waveform and sweep data is little-endian float64, channel
+by channel. The header has a timestamp ``t0`` and a per-topic sequence number
+``seq`` (a gap means missed messages); waveform and sweep headers also give the
+channels, the samples per channel and ``dt``.
+
+::
+
+    with lockin.stream("waveforms.ai") as live:
+        for message in live:              # blocks; stops after `timeout` of silence
+            times, data = message.times(), message.data   # data: (channels, samples)
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+import numpy as np
+import zmq
+
+STREAM_PORT = 29169
+TOPICS = ("state", "results", "waveforms.ai", "waveforms.ao", "sweep.ai", "sweep.ao",
+          "sweep.x", "sweep.y")
+#: LabVIEW timestamps count seconds from 1904-01-01; Unix ones from 1970-01-01.
+_LABVIEW_EPOCH_OFFSET = 2082844800.0
+_JSON_TOPICS = ("state", "results")
+
+
+@dataclass
+class StreamMessage:
+    """One message from the stream."""
+
+    topic: str
+    header: dict[str, Any]
+    #: JSON (``state``, ``results``) or a float64 array of shape (channels, samples)
+    data: Any
+    #: messages of this topic missed just before this one (from a gap in ``seq``)
+    missed: int = 0
+    received_at: float = field(default_factory=time.time)
+
+    @property
+    def seq(self) -> int | None:
+        return self.header.get("seq")
+
+    @property
+    def channels(self) -> list:
+        return list(_first(self.header, "channels", "Channels", "channel", default=[]) or [])
+
+    @property
+    def dt(self) -> float | None:
+        dt = _first(self.header, "dt", "dT", "Dt")
+        return None if dt is None else float(dt)
+
+    @property
+    def t0(self) -> float | None:
+        """The time of the first sample, in Unix seconds, from the header's ``t0``."""
+        return _unix_time(self.header.get("t0"))
+
+    def times(self) -> np.ndarray:
+        """Each sample's time in Unix seconds: ``t0 + i * dt``. The lock-in takes these
+        from the acquired data, so they line up with other timestamped records (a stage's
+        start time, say) to the accuracy of the two PCs' clocks."""
+        if self.dt is None or self.t0 is None or not isinstance(self.data, np.ndarray):
+            raise ValueError(f"'{self.topic}' messages carry no time axis")
+        return self.t0 + self.dt * np.arange(self.data.shape[-1])
+
+    def channel(self, number: int) -> np.ndarray:
+        """The samples of one channel, by the number the header lists it under."""
+        names = self.channels
+        if number not in names:
+            raise KeyError(f"channel {number} is not in this message (it has {names})")
+        return self.data[names.index(number)]
+
+
+class LockinStream:
+    """A subscription to the lock-in's live data. Iterate it, or call :meth:`receive`.
+
+    Args:
+        address: ``tcp://host:29169``.
+        topics: what to receive; a group name (``waveforms``, ``sweep``) gets the group.
+        timeout: seconds of silence after which :meth:`receive` returns None and
+            iteration stops.
+    """
+
+    def __init__(self, address: str, topics: Sequence[str] = ("results",), *, timeout: float = 5.0):
+        unknown = [t for t in topics if not any(k == t or k.startswith(t + ".") for k in TOPICS)]
+        if unknown:
+            raise ValueError(f"unknown topic(s) {unknown}; the lock-in publishes {list(TOPICS)}")
+        self.address = address
+        self.topics = tuple(topics)
+        self.timeout = timeout
+        self._seq: dict[str, int] = {}
+        self.missed = 0
+        self._socket = zmq.Context.instance().socket(zmq.SUB)
+        self._socket.setsockopt(zmq.LINGER, 0)
+        self._socket.setsockopt(zmq.RCVHWM, 1000)
+        for topic in self.topics:
+            self._socket.setsockopt_string(zmq.SUBSCRIBE, topic)
+        self._socket.connect(address)
+
+    def receive(self, timeout: float | None = None) -> StreamMessage | None:
+        """The next message, or None after ``timeout`` seconds (default: the stream's)."""
+        if self._socket is None:
+            raise RuntimeError("the stream is closed")
+        wait = self.timeout if timeout is None else timeout
+        if not self._socket.poll(int(wait * 1000), zmq.POLLIN):
+            return None
+        return self._parse(self._socket.recv_multipart())
+
+    def collect(self, duration: float, topic: str | None = None) -> list[StreamMessage]:
+        """Every message (of ``topic``, if given) that arrives within ``duration`` seconds."""
+        end = time.monotonic() + duration
+        out = []
+        while (left := end - time.monotonic()) > 0:
+            message = self.receive(left)
+            if message is not None and (topic is None or message.topic.startswith(topic)):
+                out.append(message)
+        return out
+
+    def wait_for(self, topic: str, timeout: float | None = None) -> StreamMessage:
+        """The next message of ``topic`` (e.g. ``sweep.x``, sent when a sweep ends)."""
+        end = time.monotonic() + (self.timeout if timeout is None else timeout)
+        while (left := end - time.monotonic()) > 0:
+            message = self.receive(left)
+            if message is not None and message.topic.startswith(topic):
+                return message
+        raise TimeoutError(f"no '{topic}' message from the lock-in within the timeout")
+
+    def __iter__(self) -> Iterator[StreamMessage]:
+        while (message := self.receive()) is not None:
+            yield message
+
+    def close(self) -> None:
+        if self._socket is not None:
+            self._socket.close(linger=0)
+            self._socket = None
+
+    def __enter__(self) -> LockinStream:
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    # -- internals ---------------------------------------------------------
+
+    def _parse(self, frames: list[bytes]) -> StreamMessage:
+        if len(frames) != 3:
+            raise ValueError(f"a lock-in stream message has 3 frames, this one {len(frames)}")
+        topic = frames[0].decode()
+        header = json.loads(frames[1] or b"{}")
+        if topic.startswith(_JSON_TOPICS):
+            data: Any = json.loads(frames[2]) if frames[2] else None
+        else:
+            data = _samples(frames[2], header)
+        missed = 0
+        seq = header.get("seq")
+        if isinstance(seq, int):
+            last = self._seq.get(topic)
+            if last is not None and seq > last + 1:
+                missed = seq - last - 1
+                self.missed += missed
+            self._seq[topic] = seq
+        return StreamMessage(topic, header, data, missed)
+
+
+def _samples(raw: bytes, header: dict) -> np.ndarray:
+    values = np.frombuffer(raw, dtype="<f8")
+    channels = _first(header, "channels", "Channels", "channel")
+    count = len(channels) if isinstance(channels, list) else channels
+    per_channel = _first(header, "samples", "samples_per_channel", "#s", "n")
+    if isinstance(count, int) and count > 0 and values.size % count == 0:
+        return values.reshape(count, -1)
+    if isinstance(per_channel, int) and per_channel > 0 and values.size % per_channel == 0:
+        return values.reshape(-1, per_channel)
+    return values.reshape(1, -1)
+
+
+def _first(header: dict, *keys: str, default: Any = None) -> Any:
+    for key in keys:
+        if key in header:
+            return header[key]
+    return default
+
+
+def _unix_time(t0: Any) -> float | None:
+    if t0 is None:
+        return None
+    if isinstance(t0, (int, float)):
+        return float(t0) - _LABVIEW_EPOCH_OFFSET if t0 > 3e9 else float(t0)
+    try:
+        return datetime.fromisoformat(str(t0).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None

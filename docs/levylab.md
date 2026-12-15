@@ -71,6 +71,35 @@ Errors from the IF (`error` in the JSON-RPC reply) raise
 `ZMQInstrumentError`; a dead app raises `TimeoutError` and the connection
 recovers on the next call.
 
+## Multichannel Lock-in 3.11
+
+- **Output rate:** `set_fs_out(rate)` and `get_fs_out()` (0 is automatic).
+  The lock-in applies Fs divided by a whole number, so `set_fs_out` returns
+  the rate it applied. `Fs_Out` is no longer part of `set_sampling`.
+- **Time constant:** before 3.11 the filter used twice the TC that was set.
+  At the same setting, 3.11 settles twice as fast with about 1.4× the noise
+  on X and Y; double the TC for the old filtering. The driver saves the
+  lock-in's `IDN` (with its version) in its metadata, which goes into each
+  experiment's snapshot, so you can tell which data was taken before 3.11.
+- **Live stream:** subscribe instead of polling. It connects straight to
+  the lock-in's PC on port 29169, so use it in a run script or an app, not
+  through the station:
+
+```python
+with lockin.stream("waveforms.ai") as live:
+    message = live.receive()             # or: for message in live: ...
+    t, x = message.times(), message.channel(1)   # Unix times, float64 samples
+    # message.missed > 0 means messages were dropped (a gap in seq)
+
+with lockin.stream("sweep") as live:     # sweep data arrives when a sweep ends
+    lockin.set_state("start sweep")
+    x = live.wait_for("sweep.x", timeout=120)
+```
+
+Topics: `state`, `results`, `waveforms.ai`, `waveforms.ao`, `sweep.ai`,
+`sweep.ao`, `sweep.x`, `sweep.y` (`waveforms` and `sweep` are the groups).
+Only one lock-in per PC can stream, since the port is fixed.
+
 ## Non-IF instruments
 
 Nothing requires the Instrument Framework: a plain VISA/serial instrument

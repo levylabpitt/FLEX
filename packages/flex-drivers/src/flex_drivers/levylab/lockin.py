@@ -12,6 +12,7 @@ import time
 from typing import Any, Literal
 
 from flex.protocols import ZMQInstrument
+from flex_drivers.levylab.lockin_stream import STREAM_PORT, LockinStream
 
 _ALLOWED_AO_FUNCTIONS = {"Sine", "Triangle", "Square"}
 _ZERO_MODES = ("both", "ac", "dc", "none")
@@ -25,6 +26,12 @@ class Lockin(ZMQInstrument):
     def __init__(self, name: str = "lockin", address: str = "tcp://localhost:29170", **kwargs):
         super().__init__(name, address, **kwargs)
         self.add_parameter("state", getter=self.get_state, doc="Lock-in state machine state")
+        # Which lock-in took the data travels with it (the snapshot saves metadata): the
+        # same time constant filters differently before and after 3.11.
+        try:
+            self.metadata["idn"] = self.call("IDN", timeout=2.0)
+        except Exception as e:  # an old app without IDN still works
+            self.log.debug("IDN unavailable: %s", e)
 
     def get_ao(self, channel: int) -> Any:
         """Read the analog output configuration of ``channel``."""
@@ -107,7 +114,13 @@ class Lockin(ZMQInstrument):
         self.call("setREF_Phase", {"Channel": channel, "Phase": value})
 
     def set_ref_tc(self, channel: int, value: float) -> None:
-        """Set the time constant of reference ``channel``."""
+        """Set the time constant of reference ``channel``, in seconds (at most 10).
+
+        Before 3.11 the filter used twice the value set. Since 3.11 it uses the value
+        set, so the same setting settles twice as fast with about 1.4x the white noise
+        on X and Y; double it for the old filtering. The lock-in's version is in this
+        driver's ``metadata["idn"]``, which is saved with each experiment.
+        """
         self.call("setREF_TC", {"Channel": channel, "TC": value})
 
     def set_ref_roll_off(self, channel: int, value: float) -> None:
@@ -189,12 +202,50 @@ class Lockin(ZMQInstrument):
         self.call("setLinkFrequency", {"Link": link, "Frequency": frequency})
 
     def get_sampling(self) -> Any:
-        """The sampling rate and number of samples (IF ``getSampling``)."""
+        """The sampling rate and number of samples (IF ``getSampling``). Since 3.11 it no
+        longer includes the output rate: see :meth:`get_fs_out`."""
         return self.call("getSampling")
 
     def set_sampling(self, rate: int, samples: float) -> None:
-        """Set the sampling rate in Hz and the number of samples per buffer."""
+        """Set the sampling rate in Hz and the number of samples per buffer.
+
+        While acquiring, the lock-in (3.11+) stops, applies the new timing and starts
+        again, and only if ``rate`` or ``samples`` changed. The output rate is not part
+        of this (3.11+): a requested one is kept and recalculated; see :meth:`set_fs_out`.
+        """
         self.call("setSampling", {"Fs": rate, "#s": samples})
+
+    def get_fs_out(self) -> float:
+        """The output rate the lock-in applies, in Hz (3.11+)."""
+        result = self.call("getFsOut")
+        return result.get("FsOut", result) if isinstance(result, dict) else result
+
+    def set_fs_out(self, rate: float) -> float:
+        """Request an output rate in Hz, without restarting the acquisition (3.11+).
+        0 means automatic, from the reference time constant and roll-off.
+
+        The lock-in applies Fs divided by a whole number, between Fs/#s and Fs, so the
+        applied rate can differ from the request: it is returned, from :meth:`get_fs_out`.
+        """
+        self.call("setFsOut", {"FsOut": max(float(rate), 0.0)})
+        return self.get_fs_out()
+
+    def get_stream_info(self) -> dict:
+        """The live data stream (3.11+): its port, topics, current subscriptions and
+        whether it is running. Subscribe with :meth:`stream`."""
+        return self.call("getStreamInfo")
+
+    def stream(self, *topics: str, port: int | None = None, timeout: float = 5.0) -> LockinStream:
+        """Subscribe to the lock-in's live data (3.11+), e.g. ``stream("waveforms.ai")``.
+
+        Topics: ``state``, ``results``, ``waveforms.ai``, ``waveforms.ao``, ``sweep.ai``,
+        ``sweep.ao``, ``sweep.x``, ``sweep.y``; ``waveforms`` or ``sweep`` is the group.
+        Connects directly to the lock-in's PC (port 29169), so call it where that is
+        reachable: a run script or app, not through the station. Close it when done
+        (it is a context manager).
+        """
+        host = self._address.rsplit(":", 1)[0]
+        return LockinStream(f"{host}:{port or STREAM_PORT}", topics or ("results",), timeout=timeout)
 
     def get_results(self) -> dict:
         return self.call("getResults")

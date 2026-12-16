@@ -7,6 +7,7 @@ name = "flex-asana"
 version = "2.0.0b1"
 description = "Asana comms backend: an experiment task per run, via the Asana API directly"
 license = "MIT"
+authors = [{ name = "Pubudu Wijesinghe" }]
 requires-python = ">=3.11"
 # asana<6: the v3 SDK line lacks asana.rest (ApiException lives there in v5.x).
 dependencies = ["flex-core", "asana>=5,<6"]

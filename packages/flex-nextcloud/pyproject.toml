@@ -7,6 +7,7 @@ name = "flex-nextcloud"
 version = "2.0.0b1"
 description = "FLEX storage backend for Nextcloud (WebDAV upload)"
 license = "MIT"
+authors = [{ name = "Pubudu Wijesinghe" }]
 requires-python = ">=3.11"
 dependencies = ["flex-core", "requests>=2.31"]
 

@@ -4,6 +4,7 @@ version = "0.2.0"
 description = "4f pulse shaper (Jenoptik SLM-S640d + ASEQ spectrometer): a desktop app, and a FLEX instrument"
 readme = "README.md"
 license = "MIT"
+authors = [{ name = "Pubudu Wijesinghe" }]
 requires-python = ">=3.11"
 dependencies = [
     "flex-core[gui]",

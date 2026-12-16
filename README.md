@@ -2,19 +2,30 @@
 
 ![](/docs/flex-logo-v2.png)
 
-FLEX is the software layer between a lab's people and its instruments. It
-gives every instrument the same Python interface, makes each lab PC the
-owner of the hardware wired to it, runs measurements, and keeps a record of
-what was measured.
+Every lab has a script only one student understands, an instrument nobody
+dares touch, and a data file called `final_v3_really.h5`.
+
+FLEX replaces all three: one Python interface for every instrument, a
+station on each lab PC that won't go past the limits you set, and a record
+of every run.
+
+Tired of writing code? Meet ELVIS, FLEX's lab assistant. Describe the
+experiment in your favorite AI tool, and ELVIS writes the script and runs it
+once you approve.
+
+## Install
+
+Windows, with Python 3.11+ and Git installed (`winget install
+Python.Python.3.12` and `winget install Git.Git`). In PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/levylabpitt/FLEX/v2/install.ps1 | iex
 ```
 
-The installer (Windows) clones the repository to `%LOCALAPPDATA%\flex\src`,
-installs the packages from there, and puts a FLEX shortcut in the Start
-Menu and on the Desktop. Double-click it to start the app. `git pull` in
-that folder updates FLEX.
+This clones the repository to `%LOCALAPPDATA%\flex\src`, installs FLEX into
+that Python, and puts a FLEX shortcut in the Start Menu and on the Desktop.
+Start FLEX from the shortcut, or with `pythonw -m flex app`. Run the same
+command again to update.
 
 ## A first experiment
 
@@ -104,17 +115,18 @@ works on its own and through a station when FLEX runs it:
 [Apps and composite instruments](docs/concepts/apps.md). Optional dependencies are extras of `flex-core`: `[visa]`,
 `[serial]`, `[postgres]`, `[tdms]`, `[app]`.
 
-## Describing an experiment to an AI
+## ELVIS: describing an experiment to an AI
 
-With `flex-mcp` installed, an assistant such as Claude can read the station,
-write the run script for a measurement you describe, and submit it. The run
-waits until a person has read the script and approved it in the dashboard.
-The agent cannot set anything directly, and the station's limits and safe
-state apply to its runs as to any other.
+ELVIS, the Experimental Lab Virtual Intelligence System, is FLEX's AI
+assistant. It runs in Claude or any other MCP client: it reads the station,
+writes the run script for a measurement you describe, and submits it. The
+run waits until a person has read the script and approved it in the
+dashboard. ELVIS cannot set anything directly, and the station's limits and
+safe state apply to its runs as to any other.
 
 ```powershell
 pip install -e packages/flex-mcp
-claude mcp add flex -- flex-mcp
+claude mcp add elvis -- flex-mcp
 ```
 
 See [docs/concepts/agents.md](docs/concepts/agents.md).
@@ -170,6 +182,10 @@ uv sync
 uv run pytest packages
 uv run ruff check packages
 ```
+
+## Author
+
+Pubudu Wijesinghe
 
 ## License
 

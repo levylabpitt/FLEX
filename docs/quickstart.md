@@ -6,10 +6,11 @@
 irm https://raw.githubusercontent.com/levylabpitt/FLEX/v2/install.ps1 | iex
 ```
 
-This clones FLEX to `%LOCALAPPDATA%\flex\src` and installs the default
-packages (`flex-core`, `flex-exp`, `flex-drivers`) editable from there. No
-configuration is needed — data goes to HDF5 files and a SQLite database
-under your user data directory. Start the tray app with `pythonw -m flex app`.
+This clones FLEX to `%LOCALAPPDATA%\flex\src`, installs the default
+packages (`flex-core`, `flex-exp`, `flex-drivers`) editable from there, and
+puts a FLEX shortcut in the Start Menu and on the Desktop. Start FLEX from the
+shortcut, or with `pythonw -m flex app`. No configuration is needed — data
+goes to HDF5 files and a SQLite database under your user data directory.
 (Developing FLEX itself, or on another OS? Install editable from a clone —
 see the README's Development section.)
 

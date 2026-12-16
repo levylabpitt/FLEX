@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "d-scan pulse measurement and compression (Sphere Ultrafast Photonics): a desktop app on FLEX's driver"
 readme = "README.md"
 license = "MIT"
+authors = [{ name = "Pubudu Wijesinghe" }]
 requires-python = ">=3.11"
 # Sphere's own library, dscanpy, is installed separately from the file Sphere supplies:
 # its licence does not allow redistributing it. Without it the app runs on the simulation.

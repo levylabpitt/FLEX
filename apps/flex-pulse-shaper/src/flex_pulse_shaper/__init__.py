@@ -12,4 +12,5 @@ APP = {
     "description": "Spectrum, SLM, calibration and pulse shaping",
     "module": "flex_pulse_shaper",  # started as `pythonw -m flex_pulse_shaper`
     "guide": "guide.md",  # for AI agents: how to use the shaper (served by flex-mcp's guide)
+    "instrument": "flex_pulse_shaper.instrument.PulseShaper",  # its instrument class, for the dashboard
 }

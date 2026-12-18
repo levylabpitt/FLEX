@@ -44,6 +44,7 @@ class Session(QObject):
         super().__init__()
         self.dscan, self.sim, self.station = dscan, sim, station
         self.station_name = station.name if station is not None else None
+        self.station_address = station.address if station is not None else ""
         self.state: dict[str, Any] = {}
         self.live = True
         self.last_scan: dict[str, Any] | None = None

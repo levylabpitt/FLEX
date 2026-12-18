@@ -5,7 +5,8 @@ LevyLab Instrument-Framework dialect (``ACK`` / ``IDN`` / ``HELP``), so any IF
 client, :class:`flex.protocols.ZMQInstrument` included, can talk to it.
 
 Station methods
-    ``describe``, ``snapshot``, ``safe``, ``leaseAcquire``, ``leaseRelease``
+    ``describe``, ``snapshot``, ``safe``, ``leaseAcquire``, ``leaseRelease``,
+    ``release`` / ``acquire`` (an instrument, for another program to use)
 Instrument methods
     ``get`` / ``set`` (parameters) and ``call`` (the driver's operations)
 
@@ -28,9 +29,14 @@ Five rules hold for every request, whoever sends it:
    composite. A composite and its parts share one worker, so the composite's
    multi-step operations are never interleaved with other commands to them.
 
+Released instruments: ``release`` closes an instrument (and its parts) on its
+worker, so that another program on this PC can open the hardware; requests to
+it are refused until ``acquire`` connects it again from flex.toml. Both are
+refused while a run holds the lease, like any write.
+
 Events are published as ``[event, json]`` with a sequence number:
-``parameter.update``, ``instrument.call`` (every write made through ``call``)
-and ``instrument.safe``.
+``parameter.update``, ``instrument.call`` (every write made through ``call``),
+``instrument.safe``, ``instrument.released`` and ``instrument.acquired``.
 
 The server also keeps a list of the clients it has heard from recently: the
 PC each request came from, the label the client gave itself, and when it was
@@ -57,13 +63,14 @@ from flex.monitor import MonitorLog
 from flex.station import Station
 
 _METHODS = ("ACK", "IDN", "HELP", "describe", "snapshot", "safe", "get", "set", "call",
-            "leaseAcquire", "leaseRelease")
+            "leaseAcquire", "leaseRelease", "release", "acquire")
 
 #: seconds a client stays listed after its last request
 CLIENT_WINDOW = 600.0
 
 _POLL = object()  # worker queue marker: a scheduled monitor read
 _SAFE = object()  # worker queue marker: put the instrument in its safe state
+_OWN = ("release", "acquire")  # station methods run on the instrument's worker
 _UNKNOWN = object()
 
 
@@ -134,14 +141,7 @@ class StationServer:
         """Serve on a background thread."""
         self._running = True
         for name in self.station.order():
-            top = self.station.owner(name) or name
-            if top not in self._workers:
-                q: queue.Queue = queue.Queue()
-                worker = threading.Thread(target=self._work, args=(q,), daemon=True,
-                                          name=f"flex-{top}")
-                worker.start()
-                self._workers[top] = (worker, q)
-            self._workers[name] = self._workers[top]
+            self._worker_for(name)
         self._schedulers = [
             threading.Thread(target=self._schedule, args=(name, params, interval), daemon=True)
             for name, (params, interval) in self.monitor.items()
@@ -154,6 +154,17 @@ class StationServer:
         scope = "the network, token required" if self.token else "this PC only"
         self.log.info("Serving '%s' on port %d (events on %d) to %s",
                       self.station.name, self.port, self.pub_port, scope)
+
+    def _worker_for(self, name: str) -> tuple[threading.Thread, queue.Queue]:
+        """The worker of ``name``: its composite's, made when first needed."""
+        top = self.station.owner(name) or name
+        if top not in self._workers:
+            q: queue.Queue = queue.Queue()
+            worker = threading.Thread(target=self._work, args=(q,), daemon=True, name=f"flex-{top}")
+            worker.start()
+            self._workers[top] = (worker, q)
+        self._workers[name] = self._workers[top]
+        return self._workers[name]
 
     def stop(self) -> None:
         self._running = False
@@ -266,6 +277,13 @@ class StationServer:
             else:
                 self._workers[params["instrument"]][1].put((identity, request))
             return
+        if method in _OWN:
+            refusal = self._refuse_own(method, params)
+            if refusal:
+                self._replies.put((identity, self._error(req_id, *refusal)))
+            else:
+                self._worker_for(params["instrument"])[1].put((identity, request))
+            return
         try:
             result = self._station_method(method, params)
         except Exception as e:
@@ -276,10 +294,34 @@ class StationServer:
         else:
             self._replies.put((identity, self._reply(req_id, result)))
 
+    def _released_as(self, name: str) -> str | None:
+        """The released instrument ``name`` was released with (itself, or its composite)."""
+        for top, entry in self.station.released.items():
+            if name in entry["names"]:
+                return top
+        return None
+
+    def _refuse_own(self, method: str, params: dict) -> tuple[int, str] | None:
+        """(code, message) if a release or acquire may not run, else None."""
+        name = params.get("instrument")
+        known = set(self.station.instruments) | set(self.station.released) | set(self.station.failed)
+        if name not in known:
+            have = ", ".join(sorted(known)) or "none"
+            return -32602, f"No instrument '{name}' (station: {have})"
+        lease = self._lease_now()
+        if lease and params.get("lease") != lease["token"]:
+            return -32002, f"{name} cannot be {method}d: the station is in use by {lease['holder']}"
+        return None
+
     def _refuse(self, method: str, params: dict) -> tuple[int, str] | None:
         """(code, message) if an instrument request may not run, else None."""
         name = params.get("instrument")
-        if name not in self._workers:
+        released = self._released_as(name) if isinstance(name, str) else None
+        if released:
+            via = "" if released == name else f" with {released}"
+            return -32004, (f"{name} is released from FLEX{via}, for another program to use. "
+                            f"Acquire {released} again in the dashboard (Setup, Apps) first.")
+        if name not in self._workers or name not in self.station.instruments:
             have = ", ".join(self._workers) or "none"
             return -32602, f"No instrument '{name}' (loaded: {have})"
         inst = self.station.instruments[name]
@@ -333,7 +375,9 @@ class StationServer:
             return self._describe(bool(params.get("methods")))
         if method == "safe":
             only = params.get("instrument")
-            if only and only not in self._workers:
+            if only and self._released_as(only):
+                return []  # closed: another program has it
+            if only and (only not in self._workers or only not in self.station.instruments):
                 raise KeyError(f"No instrument '{only}'")
             return self._make_safe(only)
         if method == "leaseAcquire":  # also renews, for the same token
@@ -374,6 +418,7 @@ class StationServer:
         clients = sorted(merged.values(), key=lambda c: c["last"], reverse=True)
         return {"station": self.station.name, "pub_port": self.pub_port, "instruments": instruments,
                 "failed": self.station.failed,
+                "released": {name: dict(entry) for name, entry in self.station.released.items()},
                 "lease": self._lease["holder"] if self._lease_now() else None,
                 "clients": [dict(c) for c in clients]}
 
@@ -387,7 +432,9 @@ class StationServer:
                 return
             if item[0] is _POLL:
                 _, name, param = item
-                inst = self.station.instruments[name]
+                inst = self.station.instruments.get(name)
+                if inst is None:  # released: nothing to read
+                    continue
                 try:
                     parameter = inst.parameters[param]
                     value = parameter.get()  # also emits parameter.update, for live views
@@ -399,7 +446,9 @@ class StationServer:
                 continue
             if item[0] is _SAFE:
                 name = item[1]
-                inst = self.station.instruments[name]
+                inst = self.station.instruments.get(name)
+                if inst is None:  # released since this was queued
+                    continue
                 error = None
                 try:
                     inst.make_safe()
@@ -412,7 +461,14 @@ class StationServer:
             req_id = request.get("id")
             params = request.get("params") or {}
             name = params["instrument"]
-            inst = self.station.instruments[name]
+            if request.get("method") in _OWN:
+                self._own(identity, req_id, request["method"], name)
+                continue
+            inst = self.station.instruments.get(name)
+            if inst is None:  # released while this request waited in the queue
+                self._replies.put((identity, self._error(req_id, -32004, f"{name} is released from FLEX")))
+                self._wake()
+                continue
             try:
                 method = request["method"]
                 if method == "get":
@@ -428,6 +484,23 @@ class StationServer:
             except Exception as e:
                 self._replies.put((identity, self._error(req_id, -32000, f"{name}: {e}")))
             self._wake()
+
+    def _own(self, identity: bytes, req_id: Any, method: str, name: str) -> None:
+        """Release or acquire ``name`` on its worker, after the commands queued before."""
+        try:
+            if method == "release":
+                names = self.station.release(name)
+            else:
+                names = self.station.acquire(name)
+                for n in names:
+                    self._worker_for(n)  # a composite and its parts share the worker again
+                    self._callable[n] = set(self.station.instruments[n].methods())
+            if names:
+                self._publish(f"instrument.{method}d", instrument=name, names=names, ts=time.time())
+            self._replies.put((identity, self._reply(req_id, names)))
+        except Exception as e:
+            self._replies.put((identity, self._error(req_id, -32000, str(e))))
+        self._wake()
 
     def _call(self, name: str, inst: Any, params: dict) -> Any:
         operation = params["method"]

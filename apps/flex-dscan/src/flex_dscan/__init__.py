@@ -14,4 +14,5 @@ APP = {
     "description": "Pulse measurement and compression: spectra, wedges, d-scan traces and retrieval",
     "module": "flex_dscan",
     "guide": "guide.md",
+    "instrument": "flex_drivers.sphere.dscan.DScan",  # its instrument class, for the dashboard
 }

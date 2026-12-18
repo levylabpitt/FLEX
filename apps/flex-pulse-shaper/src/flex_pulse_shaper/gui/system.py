@@ -246,6 +246,7 @@ class System(QObject):
         super().__init__()
         self.sim = sim
         self.station_name = station[0].name if station else None
+        self.station_address = station[0].address if station else ""
         self.hw = HardwareThread(sim, station)
         self.state: dict = {"spec": False, "slm": False, "sim": sim}
         self.wl: np.ndarray | None = None

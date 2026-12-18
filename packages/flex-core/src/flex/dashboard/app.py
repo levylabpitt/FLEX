@@ -49,6 +49,11 @@ class Reason(BaseModel):
     reason: str = ""
 
 
+class InstrumentOp(BaseModel):
+    address: str
+    instrument: str
+
+
 class ParamOp(BaseModel):
     address: str
     instrument: str
@@ -177,6 +182,7 @@ def create_app(host: Host | None = None) -> FastAPI:
             return {**view, "address": address, "ok": False, "error": str(e)}
         return {**view, "address": address, "ok": True, "station": info["station"],
                 "instruments": info["instruments"], "failed": info.get("failed", {}),
+                "released": info.get("released", {}),
                 "lease": info.get("lease"), "clients": info.get("clients", [])}
 
     @app.post("/api/stations/get")
@@ -214,6 +220,28 @@ def create_app(host: Host | None = None) -> FastAPI:
             raise HTTPException(502, str(e)) from e
         return {"ok": True, "instruments": list(conn.instruments)}
 
+    def _hand_over(op: InstrumentOp, method: str):
+        try:
+            conn, lock = hub.connection(op.address)
+            with lock:
+                names = getattr(conn, method)(op.instrument)
+        except ZMQInstrumentError as e:
+            raise HTTPException(409, str(e)) from None
+        except Exception as e:
+            raise HTTPException(502, str(e)) from e
+        return {"ok": True, "names": names}
+
+    @app.post("/api/stations/release")
+    def station_release(op: InstrumentOp):
+        """Close an instrument in the station so a program on that PC (its app) can open the
+        hardware. Refused by the station while a run holds it."""
+        return _hand_over(op, "release")
+
+    @app.post("/api/stations/acquire")
+    def station_acquire(op: InstrumentOp):
+        """Connect a released instrument again, once its program has closed the hardware."""
+        return _hand_over(op, "acquire")
+
     @app.websocket("/ws/events")
     async def ws_events(ws: WebSocket):
         await ws.accept()
@@ -225,6 +253,23 @@ def create_app(host: Host | None = None) -> FastAPI:
             pass
         finally:
             hub.unregister(q)
+
+    # -- apps ---------------------------------------------------------------
+
+    @app.get("/api/apps")
+    def installed_apps():
+        """The apps installed beside this FLEX, with the instrument class each works with."""
+        found = components.apps()
+        return [{"name": name, **info} for name, info in sorted(found.items(), key=lambda kv: kv[1]["title"].lower())]
+
+    @app.post("/api/apps/{name}/open")
+    def open_app(name: str):
+        """Start an installed app on this PC, with this FLEX's configuration."""
+        try:
+            components.launch_app(name, host.config_path)
+        except components.ComponentError as e:
+            raise HTTPException(404, str(e)) from None
+        return {"ok": True}
 
     # -- drivers ------------------------------------------------------------
 

@@ -170,6 +170,17 @@ class RemoteStation:
         """Put every instrument in its safe state. Never refused, lease or not."""
         self.request("safe")
 
+    def release(self, name: str) -> list[str]:
+        """Close instrument ``name`` (and its parts) in the station so another program on
+        that PC can open the hardware. Refused while a run holds the station. The proxy
+        stays, but its requests are refused until :meth:`acquire`."""
+        return self.request("release", instrument=name)
+
+    def acquire(self, name: str) -> list[str]:
+        """Connect a released instrument again from the station's flex.toml (or retry one
+        that failed to load). Connect again to get a proxy for one that had none."""
+        return self.request("acquire", instrument=name)
+
     def subscribe(self, fn: Callable[[dict], None],
                   events: tuple[str, ...] = ("parameter.update",)) -> Subscription:
         """Stream server events to ``fn(payload_dict)`` on a background thread."""

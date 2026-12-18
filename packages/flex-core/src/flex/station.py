@@ -9,11 +9,16 @@
 station server (``flex serve``) is running it connects to that, so there is
 one owner of the hardware and the run lease applies; otherwise it builds the
 instruments in this process with :meth:`Station.load`.
+
+An instrument can be *released*: closed, so that another program (an app's
+window, the vendor's software) can open the hardware, while it stays in the
+station's list. :meth:`Station.acquire` connects it again from flex.toml.
 """
 
 from __future__ import annotations
 
 import socket
+import time
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +48,9 @@ class Station:
         self.instruments: dict[str, Instrument] = {}
         self.failed: dict[str, str] = {}  # name -> why it failed to load
         self.owners: dict[str, str] = {}  # part -> the composite it belongs to
+        #: instruments closed for another program to use: name -> {"names", "classes", "since"}
+        #: (``names``: it and its parts, which are released with it)
+        self.released: dict[str, dict[str, Any]] = {}
         self.log = get_logger(f"station.{self.name}")
         for inst_name, inst in (instruments or {}).items():
             self.add_instrument(inst, inst_name)
@@ -126,6 +134,87 @@ class Station:
         tops = [n for n in self.instruments if n not in self.owners]
         return [n for top in tops for n in self.parts(top)]
 
+    def release(self, name: str) -> list[str]:
+        """Close ``name`` and its parts so another program can open the hardware; they stay
+        listed as released until :meth:`acquire`. Returns the names closed. A part is
+        released with its composite, never alone, and only instruments from flex.toml can
+        be released, since acquiring builds them again from it."""
+        if name in self.released:
+            return []
+        if name not in self.instruments:
+            raise KeyError(f"No instrument '{name}'")
+        owner = self.owner(name)
+        if owner:
+            raise ValueError(f"{name} is part of {owner}: release {owner} instead")
+        if name not in self.config.instruments:
+            raise ValueError(f"{name} is not in flex.toml, so it could not be connected again")
+        names = self.parts(name)
+        classes = {n: _class_path(self.instruments[n]) for n in names}
+        failures = []
+        for n in names:  # the composite first, while its parts are still open
+            try:
+                self.instruments[n].close()
+            except Exception as e:
+                failures.append(f"{n}: {e}")
+        for n in names:
+            del self.instruments[n]
+            self.owners.pop(n, None)
+        self.released[name] = {"names": names, "classes": classes, "since": time.time()}
+        self.log.info("Released %s%s", ", ".join(names),
+                      f" (closing reported: {'; '.join(failures)})" if failures else "")
+        return names
+
+    def acquire(self, name: str) -> list[str]:
+        """Connect a released instrument (and its parts) again from flex.toml, or retry one
+        that failed to load. Returns the names connected, parts first. If any fails, none is kept and it
+        stays released (or failed)."""
+        if name in self.released:
+            names = list(self.released[name]["names"])
+        elif name in self.failed:
+            names = self._unloaded(name)
+        elif name in self.instruments:
+            return []
+        else:
+            raise KeyError(f"No instrument '{name}'")
+        built: list[str] = []
+        try:
+            for n in _build_order(self.config):
+                if n not in names:
+                    continue
+                spec = self.config.instruments[n]
+                parts = {} if spec.simulate else self._parts(n, spec.uses)
+                self.add_instrument(spec.build(n, parts), n)
+                built.append(n)
+        except Exception as e:
+            for n in reversed(built):
+                inst = self.instruments.pop(n)
+                for part, owner in list(self.owners.items()):
+                    if owner == n:
+                        del self.owners[part]
+                try:
+                    inst.close()
+                except Exception:
+                    pass
+            if name in self.failed:
+                self.failed[name] = str(e)
+            self.log.error("Could not connect %s again: %s", name, e)
+            raise RuntimeError(f"Could not connect {name}: {e}") from e
+        self.released.pop(name, None)
+        for n in names:
+            self.failed.pop(n, None)
+        self.log.info("Acquired %s", ", ".join(built))
+        return built
+
+    def _unloaded(self, name: str) -> list[str]:
+        """``name`` and the parts it uses that are not loaded either, to build together."""
+        out = [name]
+        spec = self.config.instruments.get(name)
+        if spec is not None and not spec.simulate:
+            for target in spec.uses.values():
+                if target not in self.instruments and target in self.config.instruments:
+                    out += [t for t in self._unloaded(target) if t not in out]
+        return out
+
     def snapshot(self, *, read: bool = False) -> dict[str, Any]:
         return {name: inst.snapshot(read=read) for name, inst in self.instruments.items()}
 
@@ -166,6 +255,10 @@ class Station:
 
     def __repr__(self) -> str:
         return f"<Station '{self.name}': {', '.join(self.instruments) or 'empty'}>"
+
+
+def _class_path(obj: Any) -> str:
+    return f"{type(obj).__module__}.{type(obj).__qualname__}"
 
 
 def _build_order(cfg: FlexConfig) -> list[str]:

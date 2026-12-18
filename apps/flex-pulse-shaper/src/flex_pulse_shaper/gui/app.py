@@ -25,6 +25,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from flex.gui.widgets import FlexBadge
+
 from . import theme
 from .system import System, session_dir
 from .widgets import LogPanel, StatusChip, StatusRow, muted
@@ -99,11 +101,11 @@ class StatusStrip(QWidget):
         self.sim.setStyleSheet(f"background:{theme.SIM}; color:white; font-weight:600; border-radius:3px; padding:1px 4px;")
         self.sim.setVisible(system.sim)
         lay.addWidget(self.sim)
-        self.flex = QLabel(f" FLEX · {system.station_name} ")
-        self.flex.setToolTip("Working through this PC's FLEX station: it holds the SLM and the spectrometer.\n"
-                             "While a run controls the station, changes from here are refused.")
-        self.flex.setStyleSheet(f"background:{theme.ACCENT}; color:white; font-weight:600; border-radius:3px; padding:1px 4px;")
-        self.flex.setVisible(system.station_name is not None)
+        # working through FLEX, or FLEX released the shaper to this window
+        self.flex = FlexBadge("flex_pulse_shaper.instrument.PulseShaper",
+                              through_station=system.station_name is not None,
+                              station_name=system.station_name, simulated=system.sim,
+                              address=system.station_address)
         lay.addWidget(self.flex)
         self.chips = {k: StatusChip(n) for k, n in (("spec", "Spectrometer"), ("slm", "SLM"), ("cal", "Calibration"))}
         for c in self.chips.values():

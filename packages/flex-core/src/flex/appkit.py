@@ -10,10 +10,16 @@ one is :func:`open_instrument`::
 When this PC's station has an instrument of that class, the program gets the
 station's (and must never open the hardware itself); otherwise it gets the
 local one.
+
+A station can also *release* an instrument, so that a program opens the hardware
+itself while FLEX keeps it listed, and *acquire* it again afterwards.
+:func:`flex_status` tells a program which is the case (for a badge in its
+window), :func:`release_from_flex` and :func:`return_to_flex` do the handover.
 """
 
 from __future__ import annotations
 
+import socket
 from collections.abc import Callable
 from typing import Any
 
@@ -68,3 +74,81 @@ def open_instrument(cls: type | str, local: Callable[[], Any], *, address: str =
         raise RuntimeError(f"FLEX is running '{name}', so its hardware is taken. Work through FLEX, "
                            "or quit FLEX first.")
     return station.instruments[name], station
+
+
+def _local_address(address: str) -> tuple[str, str] | None:
+    """(address, token) of the station to ask, or None when this PC's is not running."""
+    from urllib.parse import urlsplit
+
+    cfg = load_config()
+    if address:
+        parts = urlsplit(address)
+        local = parts.hostname in ("127.0.0.1", "localhost", "::1") and parts.port == cfg.server.port
+        return address, cfg.server.token if local else ""  # this PC's token never goes elsewhere
+    if not listening(cfg.server.port):
+        return None
+    return f"tcp://127.0.0.1:{cfg.server.port}", cfg.server.token
+
+
+def _ask(address: str, token: str, method: str, client: str, timeout: float, **params: Any) -> Any:
+    from flex.protocols.zmq import ZMQInstrument
+
+    link = ZMQInstrument("appkit", address, timeout=timeout)
+    try:
+        auth = {"auth": token} if token else {}
+        return link.call(method, {**params, **auth, "client": client or f"app on {socket.gethostname()}"})
+    finally:
+        link.close()
+
+
+def flex_status(cls: type | str, address: str = "", *, client: str = "", timeout: float = 1.0) -> dict[str, Any]:
+    """Whether FLEX has an instrument of class ``cls``, cheaply enough to poll for a badge:
+
+    ``{"state", "station", "instrument", "since", "lease"}``, where ``state`` is
+    ``"held"`` (FLEX has it connected), ``"released"`` (listed, closed for a program to
+    use: ``since`` when), ``"absent"`` (FLEX runs, without one) or ``"off"`` (no station
+    answers). Never raises: a station that does not answer is ``"off"``.
+    """
+    wanted = class_path(cls)
+    off = {"state": "off", "station": None, "instrument": None, "since": None, "lease": None}
+    try:
+        target = _local_address(address)
+        if target is None:
+            return off
+        info = _ask(*target, "describe", client, timeout)
+    except Exception:
+        return off
+    base = {"station": info.get("station"), "lease": info.get("lease"), "since": None}
+    for name, entry in info.get("instruments", {}).items():
+        if entry.get("class") == wanted:
+            return {**base, "state": "held", "instrument": name}
+    for name, entry in (info.get("released") or {}).items():
+        for part, path in entry.get("classes", {}).items():
+            if path == wanted:
+                return {**base, "state": "released", "instrument": part, "released_as": name,
+                        "since": entry.get("since")}
+    return {**base, "state": "absent", "instrument": None}
+
+
+def release_from_flex(cls: type | str, address: str = "", *, client: str = "",
+                      timeout: float = 30.0) -> str | None:
+    """Ask FLEX to release its instrument of class ``cls`` so this program can open the
+    hardware. Returns its name, or None when FLEX does not hold one. Raises when FLEX
+    refuses (a run holds the station; it is part of a composite)."""
+    status = flex_status(cls, address, client=client)
+    if status["state"] != "held":
+        return None
+    target = _local_address(address)
+    if target is None:
+        return None
+    _ask(*target, "release", client, timeout, instrument=status["instrument"])
+    return status["instrument"]
+
+
+def return_to_flex(name: str, address: str = "", *, client: str = "", timeout: float = 60.0) -> list[str]:
+    """Ask FLEX to connect instrument ``name`` again, once this program has closed the
+    hardware. Returns the names connected ([] if FLEX is not running)."""
+    target = _local_address(address)
+    if target is None:
+        return []
+    return _ask(*target, "acquire", client, timeout, instrument=name)

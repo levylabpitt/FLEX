@@ -167,7 +167,7 @@ const stationQuery = (keep) => {
   return q.length ? "?" + q.join("&") : "";
 };
 
-const shape = (s) => s?.ok ? JSON.stringify([s.address, Object.keys(s.instruments), Object.keys(s.failed || {})]) : `down ${s?.address}`;
+const shape = (s) => s?.ok ? JSON.stringify([s.address, Object.keys(s.instruments), Object.keys(s.failed || {}), Object.keys(s.released || {})]) : `down ${s?.address}`;
 
 async function loadStation(keep = false) {
   let s;
@@ -286,6 +286,10 @@ function onEvent(e) {
   } else if (e.event === "instrument.safe") {
     note(ts, "safe", e.error ? `${e.instrument} not made safe: ${e.error}` : `${e.instrument} made safe`, e.error ? "f-bad" : "f-safe", e.instrument);
     ST.safeReport?.push(e);
+  } else if (e.event === "instrument.released" || e.event === "instrument.acquired") {
+    const released = e.event === "instrument.released";
+    note(ts, "station", `${(e.names || [e.instrument]).join(", ")} ${released ? "released for another program" : "connected again"}`, "", e.instrument);
+    loadStation(true);
   } else return;
   ST.hooks.event?.(e);
 }

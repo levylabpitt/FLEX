@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from flex.gui import theme
-from flex.gui.widgets import LogPanel, StatusChip, StatusRow, badge, muted
+from flex.gui.widgets import FlexBadge, LogPanel, StatusChip, StatusRow, badge, muted
 
 from .. import paths
 from .compressor import CompressorTab
@@ -76,10 +76,11 @@ class StatusStrip(QWidget):
         lay.setSpacing(2)
         if session.sim:
             lay.addWidget(badge("SIMULATED", theme.SIM))
-        if session.station_name:
-            lay.addWidget(badge(f"FLEX · {session.station_name}", theme.ACCENT,
-                                "Working through this PC's FLEX station: it holds the d-scan.\n"
-                                "While a run controls the station, changes from here are refused."))
+        # working through FLEX, or FLEX released the d-scan to this window
+        self.flex = FlexBadge(DRIVER, through_station=session.station_name is not None,
+                              station_name=session.station_name, simulated=session.sim,
+                              address=session.station_address)
+        lay.addWidget(self.flex)
         self.chips = {k: StatusChip(n) for k, n in (("device", "d-scan"), ("wedges", "Wedges"), ("task", "Task"))}
         for chip in self.chips.values():
             chip.clicked.connect(on_click)

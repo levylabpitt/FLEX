@@ -61,9 +61,10 @@ def close(app, win):
 
 class Args:
     sim = False
-    standalone = False
     station = ""
     serial = ""
+    unit = "stage"
+    port = 0
 
 
 def test_the_app_is_registered():
@@ -111,8 +112,8 @@ def test_through_a_flex_station(qt, station):
     st, address = station
     args = Args()
     args.station = address
-    dscan, sim, remote = open_dscan(args)
-    assert sim is True and remote is not None
+    dscan, sim, remote, server = open_dscan(args)
+    assert sim is True and remote is not None and server is None
     win = MainWindow(dscan, sim=sim, station=remote)
     win.show()
     try:
@@ -131,13 +132,42 @@ def test_through_a_flex_station(qt, station):
         close(qt, win)
 
 
-def test_the_app_never_opens_the_device_while_flex_holds_it(station):
-    _, address = station
+def test_the_app_serves_its_dscan_to_flex(qt):
+    """The app owns the device and serves it; FLEX's station lists it as flex.remote, and
+    while a FLEX run holds it the window's changes are refused."""
+    from flex.client import RemoteStation
+
     args = Args()
-    args.station = address
-    args.standalone = True
-    with pytest.raises(RuntimeError, match="FLEX is running 'dscan'"):
-        open_dscan(args)
+    args.sim, args.port = True, 39522
+    dscan, sim, own, server = open_dscan(args)
+    assert server is not None and server.port == 39522
+    win = MainWindow(dscan, sim=sim, station=own, server=server)
+    win.show()
+    main = st = None
+    try:
+        session = win.session
+        assert session.station_name is None and wait_for(qt, lambda: session.state.get("connected"))
+        st = Station.load(FlexConfig.model_validate(
+            {"lab": {"station": "montana"},
+             "instruments": {"dscan": {"driver": "flex.remote", "address": "tcp://localhost:39522"}}}))
+        main = StationServer(st)
+        main.start()
+        run = RemoteStation(f"tcp://127.0.0.1:{main.port}", client="run 9")
+        run.dscan.move_to(3.5)
+        assert wait_for(qt, lambda: abs((session.state.get("position_mm") or 0) - 3.5) < 1e-3)
+        run.request("leaseAcquire", holder="run 9", token="T", ttl=30)
+        assert wait_for(qt, lambda: server.lease() == "run 9 on FLEX station montana")
+        with pytest.raises(RuntimeError, match="in use by run 9"):
+            dscan.move_to(1.0)
+        run.request("leaseRelease", token="T")
+        assert wait_for(qt, lambda: server.lease() is None)
+        dscan.move_to(1.0)
+        run.close()
+    finally:
+        if main is not None:
+            main.stop()
+            st.close()
+        close(qt, win)
 
 
 def test_a_station_without_a_dscan_is_reported():
@@ -148,7 +178,7 @@ def test_a_station_without_a_dscan_is_reported():
     try:
         args = Args()
         args.station = f"tcp://127.0.0.1:{server.port}"
-        with pytest.raises(LookupError, match="No DScan"):
+        with pytest.raises(LookupError, match="No d-scan"):
             open_dscan(args)
     finally:
         server.stop()

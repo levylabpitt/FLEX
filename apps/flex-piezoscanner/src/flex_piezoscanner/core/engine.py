@@ -67,6 +67,11 @@ class LineEvent:
 
 
 @dataclass
+class ScanStartEvent:
+    spec: "ScanSpec"                 # a scan (or stack) begins, whoever asked for it
+
+
+@dataclass
 class SliceEvent:
     slice: int
     value: float | None
@@ -200,6 +205,7 @@ class Engine:
         self.n_inputs = len(self.inputs)
         self.ring = RingBuffer(len(self.channel_names), int(RING_SECONDS * self.fs))
         self.events: "queue.Queue[object]" = queue.Queue()
+        self._listeners: list[queue.Queue] = []    # more consumers of every event (listen())
         self.position = self._initial_position(position or {})
         self.delay = int(round(0.00066 * self.fs))   # refined by the first run
         self.report: list[str] = []
@@ -278,8 +284,22 @@ class Engine:
         return cmd.future
 
     # -- thread ----------------------------------------------------------------
+    def listen(self) -> "queue.Queue[object]":
+        """A queue of its own that receives every event from now on, beside
+        :attr:`events` (the window's): the served instrument follows the engine
+        this way while the window shows it."""
+        q: queue.Queue = queue.Queue()
+        self._listeners.append(q)
+        return q
+
+    def unlisten(self, q: "queue.Queue[object]") -> None:
+        if q in self._listeners:
+            self._listeners.remove(q)
+
     def _emit(self, event: object) -> None:
         self.events.put(event)
+        for q in list(self._listeners):
+            q.put(event)
 
     def _set_state(self, state: str) -> None:
         if state != self.state:
@@ -399,6 +419,7 @@ class Engine:
         return dict(self.position)
 
     def _do_scan(self, spec: ScanSpec) -> ScanOutcome:
+        self._emit(ScanStartEvent(spec))
         self._set_state("scanning")
         lag_n = int(round(spec.lag * self.fs))
         slices = list(spec.stack_values) if spec.is_stack else [None]

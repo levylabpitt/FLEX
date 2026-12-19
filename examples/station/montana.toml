@@ -1,0 +1,59 @@
+# The Montana station: lock-in, Krohn-Hite filter, transport server, and the
+# three apps' instruments (PiezoScanner, d-scan, pulse shaper).
+#
+# Copy to %LOCALAPPDATA%\flex\config.toml on the Montana PC (or paste it into
+# the dashboard: Setup > flex.toml). The LabVIEW instruments can be tried without
+# their hardware: add `simulate = true` under one. The apps: start them with --sim.
+
+[lab]
+name = "levylab"
+station = "montana"
+
+# -- LevyLab Instrument-Framework apps (LabVIEW), over ZMQ on this PC -----------
+# Each LabVIEW app must be running; the ports are the apps' defaults.
+
+[instruments.lockin]
+driver = "levylab.lockin"
+address = "tcp://localhost:29170"
+
+[instruments.krohn_hite]
+driver = "levylab.krohn_hite"
+address = "tcp://localhost:29160"
+
+[instruments.transport]
+driver = "levylab.transport_server"
+address = "tcp://localhost:15260"
+
+# -- The three apps: each owns its hardware and serves it on its own port ------------
+# Start the app (its desktop shortcut, or `--headless` for no window); FLEX connects
+# to it, and to an app started later by itself. The windows keep working while FLEX
+# uses them; during a run their controls wait for the run.
+
+[instruments.piezo]           # PiezoScanner: the DAQ cards (wiring in the app's Settings > Hardware)
+driver = "flex.remote"
+address = "tcp://localhost:29520"
+
+[instruments.dscan]           # d-scan (needs Sphere's dscanpy)
+driver = "flex.remote"
+address = "tcp://localhost:29522"
+
+[instruments.shaper]          # Pulse shaper: the SLM and the spectrometer
+driver = "flex.remote"
+address = "tcp://localhost:29524"
+
+# -- Station rules: fill in for what is connected, then uncomment ---------------
+# Limits are checked before a value reaches the instrument; the safe state is
+# applied when a run fails, is aborted, or dies.
+#
+# [instruments.lockin.limits]
+# "set_ao_amplitude.value" = [0, 0.1]     # V
+# "set_ao_dc.value" = [-1, 1]             # V
+#
+# [instruments.lockin.safe]
+# set_ao_amplitude = [1, 0]               # channel 1 excitation to 0 V
+
+# The station listens on this PC only. A token opens it to the network; put it
+# in this PC's own config, never in a shared file.
+#
+# [server]
+# token = "a-long-random-string"

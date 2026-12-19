@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from flex.gui.widgets import FlexBadge
+from flex.gui.widgets import FlexBadge, FlexLinkBadge
 
 from . import theme
 from .system import System, session_dir
@@ -101,11 +101,13 @@ class StatusStrip(QWidget):
         self.sim.setStyleSheet(f"background:{theme.SIM}; color:white; font-weight:600; border-radius:3px; padding:1px 4px;")
         self.sim.setVisible(system.sim)
         lay.addWidget(self.sim)
-        # working through FLEX, or FLEX released the shaper to this window
-        self.flex = FlexBadge("flex_pulse_shaper.instrument.PulseShaper",
-                              through_station=system.station_name is not None,
-                              station_name=system.station_name, simulated=system.sim,
-                              address=system.station_address)
+        if system.server is not None:  # ours, served to FLEX
+            self.flex = FlexLinkBadge(system.server)
+        else:  # working through FLEX, or FLEX released the shaper to this window
+            self.flex = FlexBadge("flex_pulse_shaper.instrument.PulseShaper",
+                                  through_station=system.station_name is not None,
+                                  station_name=system.station_name, simulated=system.sim,
+                                  address=system.station_address)
         lay.addWidget(self.flex)
         self.chips = {k: StatusChip(n) for k, n in (("spec", "Spectrometer"), ("slm", "SLM"), ("cal", "Calibration"))}
         for c in self.chips.values():
@@ -216,9 +218,9 @@ class JobBar(QWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, sim: bool, station: tuple | None = None):
+    def __init__(self, sim: bool, station: tuple | None = None, server=None):
         super().__init__()
-        where = f" · FLEX station {station[0].name}" if station else ""
+        where = f" · FLEX station {station[0].name}" if station and server is None else ""
         self.setWindowTitle("Pulse shaper" + (" (simulated)" if sim else "") + where)
         self.resize(1500, 920)
 
@@ -229,7 +231,7 @@ class MainWindow(QMainWindow):
         log.addHandler(fh)
         log.setLevel(logging.INFO)
 
-        self.sys = System(sim=sim, station=station)
+        self.sys = System(sim=sim, station=station, server=server)
 
         from .tabs.spectrum import SpectrumTab
         self.tabs = QTabWidget()
@@ -249,6 +251,10 @@ class MainWindow(QMainWindow):
         self.job_bar = JobBar(self.sys)
         bar.addWidget(self.job_bar, 1)
         self.setStatusBar(bar)
+        if server is not None:  # a FLEX run holds the shaper: its commands win, ours wait
+            self.strip.flex.held.connect(lambda who: bar.showMessage(
+                f"{who} is using the shaper: changes from here wait until it ends" if who
+                else "The FLEX run ended", 10000))
 
         self.sys.state_changed.connect(self.refresh_status)
         self.sys.calibration_changed.connect(self.refresh_status)
@@ -260,7 +266,8 @@ class MainWindow(QMainWindow):
         self.addAction(quit_act)
 
         log.info("Pulse shaper GUI started%s%s; data -> %s", " (SIMULATED instruments)" if sim else "",
-                 f" through FLEX station '{station[0].name}'" if station else "", session_dir())
+                 f", serving to FLEX on port {server.port}" if server is not None
+                 else f" through FLEX station '{station[0].name}'" if station else "", session_dir())
         QTimer.singleShot(100, self._autoconnect)
         self._clock = QTimer(self)
         self._clock.timeout.connect(self.refresh_status)  # warm-up minutes
@@ -309,47 +316,98 @@ class MainWindow(QMainWindow):
         ev.accept()
 
 
-def choose_mode(args) -> tuple[bool, tuple | None, str]:
-    """(simulated, station, refusal). The station is used whenever FLEX runs this pulse
-    shaper: two programs must never hold the SLM at once."""
-    if args.sim:
-        return True, None, ""
-    from ..station import find_station_shaper
+def choose_mode(args) -> tuple[bool, tuple | None, object, str]:
+    """(simulated, station, server, refusal).
+
+    With ``--station``, or when this PC's FLEX opens the SLM and spectrometer itself
+    (``driver = "pulse_shaper"``), the window works through that station. Otherwise the app
+    serves its own shaper on ``--port`` for FLEX and works through that server (``--port 0``:
+    the window opens the parts itself, not served)."""
+    from flex.appkit import AppRunning
+
+    if not args.sim:
+        from ..station import find_station_shaper
+
+        try:
+            found = find_station_shaper(args.station)
+        except Exception as e:  # a station that does not answer properly
+            return False, None, None, f"Could not reach the FLEX station: {e}"
+        if found is not None:
+            station, name = found
+            return bool(station.instruments[name].state()["sim"]), found, None, ""
+        if args.station:
+            return False, None, None, f"No pulse shaper on the FLEX station at {args.station}."
+    if not args.port:
+        return args.sim, None, None, ""
+    from ..serving import NAME, serve
 
     try:
-        found = find_station_shaper(args.station)
-    except Exception as e:  # a station that does not answer properly
-        return False, None, f"Could not reach the FLEX station: {e}"
-    if found is None:
-        if args.station:
-            return False, None, f"No pulse shaper on the FLEX station at {args.station}."
-        return False, None, ""
-    if args.standalone:
-        found[0].close()
-        return False, None, ("FLEX is running this pulse shaper, so the instruments are taken. "
-                             "Start the app without --standalone to work through FLEX, or quit FLEX first.")
-    station, name = found
-    return bool(station.instruments[name].state()["sim"]), found, ""
+        _, server = serve(sim=args.sim, port=args.port)
+    except AppRunning as e:
+        return False, None, None, str(e)
+    return args.sim, (server.connect("Pulse shaper window"), NAME), server, ""
+
+
+def _parser() -> argparse.ArgumentParser:
+    from ..serving import PORT
+
+    ap = argparse.ArgumentParser(description="Pulse shaper: opens the SLM and spectrometer and serves the "
+                                             "shaper to FLEX on its port; the window keeps working while FLEX runs")
+    ap.add_argument("--sim", action="store_true", help="simulated instruments")
+    ap.add_argument("--headless", action="store_true", help="no window: serve the shaper until Ctrl+C")
+    ap.add_argument("--port", type=int, default=PORT, help=f"port served to FLEX (default {PORT}; 0: none)")
+    ap.add_argument("--station", default="", help="a FLEX station on another PC, e.g. tcp://pc:29500")
+    return ap
+
+
+def headless(args) -> int:
+    """The shaper without a window: both parts opened, served to FLEX until Ctrl+C."""
+    import time
+
+    from flex.appkit import AppRunning
+
+    from ..serving import serve
+
+    try:
+        shaper, server = serve(sim=args.sim, port=args.port or None)
+    except AppRunning as e:
+        print(e, file=sys.stderr)
+        return 1
+    for what, connect in (("spectrometer", shaper.connect_spectrometer), ("SLM", shaper.connect_slm)):
+        try:
+            connect()
+        except Exception as e:  # the other part can still be used
+            print(f"{what}: {e}", file=sys.stderr)
+    print(f"Pulse shaper{' (simulated)' if args.sim else ''} serving on {server.address}. Ctrl+C to stop.",
+          flush=True)
+    try:
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.close()
+        shaper.close()
+    return 0
 
 
 def main(argv=None) -> None:
-    ap = argparse.ArgumentParser(description="Pulse shaper: works through FLEX when FLEX runs it, "
-                                             "otherwise opens the instruments itself")
-    ap.add_argument("--sim", action="store_true", help="simulated instruments, on their own")
-    ap.add_argument("--standalone", action="store_true", help="open the instruments directly, never through FLEX")
-    ap.add_argument("--station", default="", help="a FLEX station on another PC, e.g. tcp://pc:29500")
-    args = ap.parse_args(argv)
-    app = QApplication.instance() or QApplication(sys.argv)
+    args = _parser().parse_args(argv)
+    if args.headless:
+        sys.exit(headless(args))
+    app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("Pulse shaper")
     theme.apply(app)
-    sim, station, refusal = choose_mode(args)
+    sim, station, server, refusal = choose_mode(args)
     if refusal:
         QMessageBox.critical(None, "Pulse shaper", refusal)
         sys.exit(1)
-    win = MainWindow(sim=sim, station=station)
+    win = MainWindow(sim=sim, station=station, server=server)
     win.show()
-    sys.exit(app.exec())
-
-
-if __name__ == "__main__":
-    main()
+    code = app.exec()
+    if server is not None:  # stop serving, then close the parts the window left open
+        shaper = server.station.instruments.get("shaper")
+        server.close()
+        if shaper is not None:
+            shaper.close()
+    sys.exit(code)

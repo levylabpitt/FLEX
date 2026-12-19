@@ -76,12 +76,13 @@ class PiezoScanner(Instrument):
 
     def __init__(self, name: str = "piezo", *, config: str = "", simulate: bool = False,
                  data_dir: str = "", realtime: bool = True, app_config: AppConfig | None = None,
-                 **kwargs: Any):
+                 engine: Engine | None = None, **kwargs: Any):
         """``config``: the app's config.yaml (the app's own file by default, so FLEX uses
         the wiring set in the app's Settings → Hardware). ``simulate``: the built-in
         simulator instead of the cards. ``data_dir``: where scans are saved (default
         ``<FLEX data root>/piezoscanner``). ``realtime``: pace the simulator to real
-        time (tests turn it off)."""
+        time (tests turn it off). ``engine``: a running engine to serve instead of opening
+        the cards (the app's window shares its own this way); it stays the caller's."""
         super().__init__(name, **kwargs)
         if app_config is None:
             app_config, problem = load_config(config or None)
@@ -92,15 +93,21 @@ class PiezoScanner(Instrument):
         self.config = app_config
         self.simulate = bool(app_config.daq.simulate)
         self._data_dir = data_dir
-        rig, _ = open_rig(app_config, owner=f"FLEX instrument '{name}'", fallback=False, realtime=realtime)
-        try:
-            self.engine = Engine(rig, app_config, load_position(), remember=not self.simulate)
-        except Exception:
-            rig.close()
-            lock = getattr(rig, "lock", None)
-            if lock is not None:
-                lock.release()
-            raise
+        self._owns_engine = engine is None
+        if engine is not None:
+            self.engine = engine
+            self.simulate = bool(engine.rig.simulated)
+        else:
+            rig, _ = open_rig(app_config, owner=f"FLEX instrument '{name}'", fallback=False, realtime=realtime)
+            try:
+                self.engine = Engine(rig, app_config, load_position(), remember=not self.simulate)
+            except Exception:
+                rig.close()
+                lock = getattr(rig, "lock", None)
+                if lock is not None:
+                    lock.release()
+                raise
+        self._events = self.engine.listen()
         self._address = "daqmx://" + ",".join(app_config.daq.devices) + (" (simulated)" if self.simulate else "")
         self._lock = threading.Lock()  # guards the task and scan records below
         self._task: dict[str, Any] = {"id": 0, "kind": None, "status": "idle", "started": None,
@@ -128,7 +135,8 @@ class PiezoScanner(Instrument):
 
         self._drainer = threading.Thread(target=self._drain, name=f"piezo-{name}-events", daemon=True)
         self._drainer.start()
-        self.engine.start()
+        if self._owns_engine:
+            self.engine.start()
 
     @classmethod
     def simulated(cls, name: str = "piezo", **options: Any) -> PiezoScanner:
@@ -406,9 +414,11 @@ class PiezoScanner(Instrument):
         if self._closed:
             return
         self._closed = True
-        self.engine.stop()
-        self.engine.shutdown()
-        self.engine.events.put(None)
+        if self._owns_engine:
+            self.engine.stop()
+            self.engine.shutdown()
+        self.engine.unlisten(self._events)
+        self._events.put(None)
         self._drainer.join(timeout=2)
         with self._lock:
             self._close_file(False)
@@ -492,7 +502,7 @@ class PiezoScanner(Instrument):
         return task_id
 
     def _follow(self, task_id: int, future: Future) -> None:
-        future.add_done_callback(lambda f: self.engine.events.put(_Done(task_id, f)))
+        future.add_done_callback(lambda f: self._events.put(_Done(task_id, f)))
 
     def _result(self, future: Future, timeout: float = 60.0) -> Any:
         try:
@@ -512,7 +522,7 @@ class PiezoScanner(Instrument):
     def _drain(self) -> None:
         """Keep the instrument's view of the engine current: position, scan lines and files,
         sweeps, the end of each task."""
-        q: queue.Queue = self.engine.events
+        q: queue.Queue = self._events
         while True:
             e = q.get()
             if e is None:
@@ -525,6 +535,10 @@ class PiezoScanner(Instrument):
     def _handle(self, e: object) -> None:
         if isinstance(e, PositionEvent):
             self._position.update(e.position)
+        elif isinstance(e, _Done):
+            self._finish(e)
+        elif self._task["status"] != "running":
+            return  # the window's own work: its scans, sweeps and progress are not this task's
         elif isinstance(e, LineEvent):
             with self._lock:
                 s = self._scan
@@ -549,8 +563,6 @@ class PiezoScanner(Instrument):
             self.log.error("%s", e.message)
         elif isinstance(e, InfoEvent):
             self.log.info("%s", e.message)
-        elif isinstance(e, _Done):
-            self._finish(e)
 
     def _finish(self, done: _Done) -> None:
         f = done.future

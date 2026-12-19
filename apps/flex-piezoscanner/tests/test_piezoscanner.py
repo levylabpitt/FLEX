@@ -191,3 +191,75 @@ def test_the_position_is_shared_between_owners(tmp_path):
     save_position({"x": 1.5, "z": 4.0}, path)
     assert load_position(path) == {"x": 1.5, "z": 4.0}
     assert load_position(str(tmp_path / "missing.json")) == {}
+
+
+# -- the app owns the cards and serves the scanner to FLEX (flex.remote) ----------------
+
+@pytest.fixture
+def engine():
+    from flex_piezoscanner.core import open_rig
+    from flex_piezoscanner.core.engine import Engine
+
+    cfg = AppConfig()
+    cfg.daq.simulate = True
+    rig, _ = open_rig(cfg, realtime=False)
+    eng = Engine(rig, cfg, {})
+    eng.start()
+    yield eng, cfg
+    eng.stop()
+    eng.shutdown()
+
+
+def test_the_window_engine_is_served_to_flex(engine, tmp_path):
+    """The served instrument follows the window's engine: FLEX's scans are its own tasks,
+    the window's work is not, and a run's lease reaches the app's server."""
+    from flex_piezoscanner.serving import serve
+
+    eng, cfg = engine
+    window_events = eng.events  # what the window's bridge reads, untouched by the instrument
+    inst, server = serve(eng, cfg, port=None, data_dir=str(tmp_path))
+    st = Station.load(FlexConfig.model_validate(
+        {"lab": {"station": "montana"},
+         "instruments": {"piezo": {"driver": "flex.remote", "address": server.address}}}))
+    main = StationServer(st, port=None, token="", monitor={})
+    main.start()
+    run = connect(f"tcp://127.0.0.1:{main.port}", client="run 8")
+    try:
+        eng.move(x=2.0).result(10)  # the window moves the stage: FLEX sees it, no task of its own
+        assert wait_until(lambda: run.piezo.position()["x"] == 2.0)
+        assert inst.task()["status"] == "idle"
+        eng.scan(_spec()).result(20)  # the window's scan is not recorded as FLEX's
+        assert inst.task()["kind"] is None and inst._scan is None
+
+        run.request("leaseAcquire", holder="run 8", token="T", ttl=30)
+        assert wait_until(lambda: server.lease() == "run 8 on FLEX station montana")
+        run._auth["lease"] = "T"
+        run.piezo.start_scan(center=[5, 5], size=[1, 1], pixels=16, line_time=0.01, name="flex")
+        task = wait(run.piezo)
+        assert task["status"] == "done" and task["path"].endswith("_flex.h5")
+        seen = []
+        while not window_events.empty():
+            seen.append(type(window_events.get()).__name__)
+        assert "ScanStartEvent" in seen and "LineEvent" in seen  # the window drew FLEX's scan too
+        run.request("leaseRelease", token="T")
+        assert wait_until(lambda: server.lease() is None)
+    finally:
+        run.close()
+        main.stop()
+        st.close()
+        server.close()
+        inst.close()
+    assert eng.state == "idle" and eng._thread.is_alive()  # closing the instrument left the engine running
+
+
+def _spec():
+    from flex_piezoscanner.core.plans import ScanSpec
+
+    return ScanSpec(fast_range=(4.5, 5.5), slow_range=(4.5, 5.5), n_fast=8, n_slow=4, line_time=0.01)
+
+
+def wait_until(condition, timeout=10.0):
+    end = time.monotonic() + timeout
+    while not condition() and time.monotonic() < end:
+        time.sleep(0.05)
+    return condition()

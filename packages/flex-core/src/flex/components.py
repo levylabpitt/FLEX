@@ -28,7 +28,7 @@ _REGISTRIES: dict[str, list[str]] = {
     "writer": ["flex.datatypes:WRITERS"],
     "storage": ["flex.data:STORAGE", "flex_nextcloud:STORAGE"],
     "comms": ["flex.comms:COMMS", "flex_asana:COMMS"],
-    "drivers": ["flex_drivers:CATALOG"],
+    "drivers": ["flex.remote:DRIVERS", "flex_drivers:CATALOG"],
 }
 
 #: Which pip package provides a missing component, for error messages.
@@ -59,14 +59,15 @@ def available(group: str) -> dict[str, str]:
     return result
 
 
-def apps() -> dict[str, dict[str, str]]:
-    """Installed FLEX apps: ``{name: {"title", "description", "module", "guide", "instrument"}}``.
+def apps() -> dict[str, dict[str, Any]]:
+    """Installed FLEX apps: ``{name: {"title", "description", "module", "guide", "instrument", "port"}}``.
     An app declares itself with a ``flex.apps`` entry point naming such a dict; it is
     started as ``python -m <module>``. ``guide`` is a file in that module telling AI
     agents how to use the app's instruments (optional). ``instrument`` is the class path
     (``module.Class``) of the instrument the app works with, so the dashboard can show
-    whether FLEX holds it or has released it to the app (optional). One that cannot be
-    loaded is left out."""
+    whether FLEX holds it or has released it to the app (optional). ``port``: where the
+    app serves its instrument when it owns the hardware itself (``flex.remote``), or None.
+    One that cannot be loaded is left out."""
     found: dict[str, dict[str, str]] = {}
     for ep in entry_points(group="flex.apps"):
         try:
@@ -76,7 +77,8 @@ def apps() -> dict[str, dict[str, str]]:
         if info.get("module"):
             found[ep.name] = {"title": info.get("title", ep.name),
                               "description": info.get("description", ""), "module": info["module"],
-                              "guide": info.get("guide", ""), "instrument": info.get("instrument", "")}
+                              "guide": info.get("guide", ""), "instrument": info.get("instrument", ""),
+                              "port": int(info["port"]) if info.get("port") else None}
     return found
 
 

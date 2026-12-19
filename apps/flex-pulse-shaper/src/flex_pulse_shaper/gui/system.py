@@ -23,6 +23,7 @@ import traceback
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
@@ -56,11 +57,13 @@ class HardwareThread(QThread):
     job_finished = Signal(int, object, str)  # id, result, error ("" if ok)
     state = Signal(dict)
 
-    def __init__(self, sim: bool, station: tuple | None = None):
+    def __init__(self, sim: bool, station: tuple | None = None, server: Any = None):
         super().__init__()
         self.sim = sim
-        #: (RemoteStation, shaper name) when FLEX holds the instruments
+        #: (RemoteStation, shaper name) when the shaper is reached through a server: FLEX's
+        #: station, or this app's own (``server``), which opens the parts itself
         self.station = station
+        self.own = server is not None
         self.world = None
         if station is not None:  # the station's shaper
             remote, name = station
@@ -164,7 +167,7 @@ class HardwareThread(QThread):
             "high": dict(r.high),
             "temps": self._temps,
             "live": self.live,
-            "station": self.station[1] if self.station else None,
+            "station": self.station[1] if self.station and not self.own else None,
         }
         if r.has_spectrometer:
             lo, hi = shaper["wavelength_range"]
@@ -175,8 +178,9 @@ class HardwareThread(QThread):
         self.state.emit(st)
 
     # -- connecting the parts (run on this thread) -----------------------------------
-    # On our own we open the hardware and attach it to our shaper. Through a station
-    # there is nothing to open: the station holds both parts, and nothing is reset.
+    # On our own we open the hardware and attach it to our shaper. Through this app's own
+    # server the served shaper opens them (ServedShaper). Through FLEX's station there is
+    # nothing to open: the station holds both parts, and nothing is reset.
 
     def _world(self):
         if self.world is None:
@@ -190,6 +194,9 @@ class HardwareThread(QThread):
                 spec = connect_spectrometer(self._world() if self.sim else None, exposure_ms)
                 self.shaper.attach(spectrometer=spec)
                 self.rig.refresh()
+            elif self.own:
+                self.shaper.connect_spectrometer(exposure_ms)
+                self.rig.refresh()
             self._error["spec"] = ""
             return {"serial": self.rig.state()["serial"]}
         except Exception as e:
@@ -197,6 +204,10 @@ class HardwareThread(QThread):
             raise
 
     def disconnect_spec(self) -> None:
+        if self.own:
+            self.shaper.disconnect_spectrometer()
+            self.rig.refresh()
+            return
         if self.station is not None:
             return
         spec = self.shaper.components.get("spectrometer")
@@ -211,6 +222,9 @@ class HardwareThread(QThread):
                 slm = connect_slm(self._world() if self.sim else None, initialize=initialize)
                 self.shaper.attach(slm=slm, initialize=initialize)
                 self.rig.refresh()
+            elif self.own:
+                self.shaper.connect_slm(initialize)
+                self.rig.refresh()
             self._error["slm"] = ""
             self._last_poll = 0
             st = self.rig.state()
@@ -220,6 +234,10 @@ class HardwareThread(QThread):
             raise
 
     def disconnect_slm(self) -> None:
+        if self.own:
+            self.shaper.disconnect_slm()
+            self.rig.refresh()
+            return
         if self.station is not None:
             return
         slm = self.shaper.components.get("slm")
@@ -240,14 +258,17 @@ class System(QObject):
     progress = Signal(str, float, str)
     job_data = Signal(str, object)
 
-    def __init__(self, sim: bool = False, station: tuple | None = None):
-        """``station``: (RemoteStation, shaper name) to work through FLEX; ``sim`` then says
-        whether that station's shaper is simulated."""
+    def __init__(self, sim: bool = False, station: tuple | None = None, server: Any = None):
+        """``station``: (RemoteStation, shaper name) to work through a server: FLEX's
+        station, or this app's own ``server`` (:class:`flex.appkit.AppServer`), which serves
+        the shaper to FLEX. ``sim`` says whether the shaper is simulated."""
         super().__init__()
         self.sim = sim
-        self.station_name = station[0].name if station else None
-        self.station_address = station[0].address if station else ""
-        self.hw = HardwareThread(sim, station)
+        self.server = server
+        through_flex = station is not None and server is None
+        self.station_name = station[0].name if through_flex else None
+        self.station_address = station[0].address if through_flex else ""
+        self.hw = HardwareThread(sim, station, server)
         self.state: dict = {"spec": False, "slm": False, "sim": sim}
         self.wl: np.ndarray | None = None
         self.last: np.ndarray | None = None

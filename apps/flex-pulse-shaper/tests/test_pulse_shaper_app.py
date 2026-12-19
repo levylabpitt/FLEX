@@ -139,17 +139,57 @@ def test_during_a_run_changes_from_the_app_are_refused_and_shown(qt, station):
     found[0].close()
 
 
-def test_the_app_never_opens_the_instruments_while_flex_holds_them(station, monkeypatch):
+def test_through_flex_when_flex_opens_the_instruments_itself(station):
     _, address = station
 
     class Args:
         sim = False
-        standalone = True
+        port = 0
 
     Args.station = address
-    sim, used, refusal = choose_mode(Args)
-    assert used is None and "FLEX is running this pulse shaper" in refusal
-    Args.standalone = False
-    sim, used, refusal = choose_mode(Args)
-    assert refusal == "" and used is not None and sim is True  # the station's shaper is simulated
+    sim, used, server, refusal = choose_mode(Args)
+    assert refusal == "" and server is None and used is not None and sim is True  # the station's shaper is simulated
     used[0].close()
+
+
+def test_the_app_serves_its_shaper_to_flex(qt):
+    """The app opens the parts and serves the shaper; FLEX lists it as flex.remote, and a
+    FLEX run's lease refuses the window's changes."""
+    from flex.client import RemoteStation
+
+    class Args:
+        sim, port, station = True, 39524, ""
+
+    sim, used, server, refusal = choose_mode(Args)
+    assert refusal == "" and server is not None and server.port == 39524
+    win = MainWindow(sim=sim, station=used, server=server)
+    win.show()
+    settle(qt, win)
+    main = st = None
+    try:
+        assert wait_for(qt, lambda: win.sys.state.get("spec") and win.sys.state.get("slm"))
+        shaper = server.station.instruments["shaper"]
+        st = Station.load(FlexConfig.model_validate(
+            {"lab": {"station": "montana"},
+             "instruments": {"shaper": {"driver": "flex.remote", "address": "tcp://localhost:39524"}}}))
+        main = StationServer(st)
+        main.start()
+        run = RemoteStation(f"tcp://127.0.0.1:{main.port}", client="run 5")
+        run.shaper.set_levels(120, 0)
+        assert (shaper.hw.levels_a == 120).all()
+        run.request("leaseAcquire", holder="run 5", token="T", ttl=30)
+        assert wait_for(qt, lambda: server.lease() == "run 5 on FLEX station montana")
+        win.sys.run("levels", lambda hw, ctx: hw.rig.set_levels(999, 0))
+        settle(qt, win)
+        assert not (shaper.hw.levels_a == 999).any()
+        assert "in use by run 5" in win.log_panel.toPlainText()
+        run.request("leaseRelease", token="T")
+        run.close()
+    finally:
+        if main is not None:
+            main.stop()
+            st.close()
+        close(qt, win)
+        used[0].close()
+        server.close()
+        shaper.close()

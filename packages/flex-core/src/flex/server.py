@@ -351,7 +351,24 @@ class StationServer:
                              self._lease["holder"])
             self._lease = None
             self._make_safe()
+            self._tell_lease(None)
         return self._lease
+
+    def _tell_lease(self, holder: str | None, ttl: float = 30.0) -> None:
+        """Pass the lease on to instruments served by another program (flex.remote): while
+        a run holds this station it holds theirs too. Off the workers, so a long command
+        to the instrument never delays a renewal."""
+        for name, inst in self.station.instruments.items():
+            if getattr(type(inst), "follow_lease", None) is not None:
+                threading.Thread(target=self._follow, args=(name, inst, holder, ttl),
+                                 name=f"lease-{name}", daemon=True).start()
+
+    def _follow(self, name: str, inst: Any, holder: str | None, ttl: float) -> None:
+        try:
+            inst.follow_lease(holder, ttl)
+        except Exception as e:
+            self.log.warning("%s could not %s the run lease: %s", name,
+                             "take" if holder else "let go of", e)
 
     def _make_safe(self, only: str | None = None) -> list[str]:
         """Queue the safe state: a composite before its parts, which share its worker,
@@ -384,12 +401,15 @@ class StationServer:
             if self._lease_now() and self._lease["token"] != params["token"]:
                 raise RuntimeError(
                     f"Station '{self.station.name}' is in use by {self._lease['holder']}")
+            ttl = float(params.get("ttl", 30))
             self._lease = {"holder": params["holder"], "token": params["token"],
-                           "expires": time.monotonic() + float(params.get("ttl", 30))}
+                           "expires": time.monotonic() + ttl}
+            self._tell_lease(f"{params['holder']} on FLEX station {self.station.name}", ttl)
             return True
         if method == "leaseRelease":
             if self._lease and self._lease["token"] == params.get("token"):
                 self._lease = None
+                self._tell_lease(None)
                 if params.get("safe"):
                     self._make_safe()
             return True

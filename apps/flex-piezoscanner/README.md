@@ -22,6 +22,34 @@ status bar says **SIMULATOR** in orange whenever that's the case.
 
 Run: `piezoscanner` or `python -m piezoscanner`. Tests: `pytest`.
 
+## With FLEX
+
+The app owns the DAQ cards and serves the scanner to FLEX on port 29520, the way
+the LabVIEW apps serve the lock-in. In FLEX's `flex.toml`:
+
+```toml
+[instruments.piezo]
+driver = "flex.remote"
+address = "tcp://localhost:29520"
+```
+
+Runs, the dashboard and AI agents then use the same engine the window shows.
+A scan FLEX starts builds live in the window (FLEX saves it under
+`<FLEX data root>\piezoscanner\<date>\`). While a FLEX run holds the scanner,
+the window's controls are locked (Stop still works) and a badge names the run.
+An app started after FLEX connects by itself.
+
+```
+flex-piezoscanner                # the window; serves on port 29520
+flex-piezoscanner --sim          # the simulator
+flex-piezoscanner --headless     # no window, for overnight runs: serves until Ctrl+C
+flex-piezoscanner --port 0       # not served to FLEX
+```
+
+Without the app, FLEX can also open the cards itself (`driver = "piezoscanner"`);
+the window and FLEX never hold the cards at once (a hardware lock refuses the
+second).
+
 ## Hardware setup
 
 **Settings → Hardware…** (written to `%LOCALAPPDATA%\Levylab\PiezoScanner\config.yaml`):

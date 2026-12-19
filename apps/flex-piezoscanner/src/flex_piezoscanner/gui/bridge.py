@@ -12,7 +12,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from ..core.engine import (
     Engine, ErrorEvent, InfoEvent, LineEvent, PositionEvent, ProfileEvent, ProgressEvent,
-    SliceEvent, StateEvent, SweepEvent,
+    ScanStartEvent, SliceEvent, StateEvent, SweepEvent,
 )
 
 FRAME_MS = 30
@@ -23,6 +23,7 @@ class EngineBridge(QObject):
     position_changed = Signal(dict)
     lines_ready = Signal(list)          # [LineEvent], batched per frame
     slice_event = Signal(object)        # SliceEvent
+    scan_started = Signal(object)       # ScanSpec of a scan beginning (the window's or FLEX's)
     progress = Signal(float)
     profile = Signal(object)            # latest ProfileEvent of the frame
     sweep = Signal(object)              # SweepEvent
@@ -67,7 +68,9 @@ class EngineBridge(QObject):
                 if lines:
                     self.lines_ready.emit(lines)
                     lines = []
-                if isinstance(e, StateEvent):
+                if isinstance(e, ScanStartEvent):
+                    self.scan_started.emit(e.spec)
+                elif isinstance(e, StateEvent):
                     self.state_changed.emit(e.state)
                 elif isinstance(e, SliceEvent):
                     self.slice_event.emit(e)

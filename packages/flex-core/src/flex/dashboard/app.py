@@ -258,9 +258,24 @@ def create_app(host: Host | None = None) -> FastAPI:
 
     @app.get("/api/apps")
     def installed_apps():
-        """The apps installed beside this FLEX, with the instrument class each works with."""
+        """The apps installed beside this FLEX: the instrument class each works with, and for an
+        app that serves its own instrument, whether it runs (``running``) and which of this
+        station's flex.toml entries reach it (``entries``, flex.remote at its port)."""
+        from flex.config import load_config
+        from flex.station import listening
+
         found = components.apps()
-        return [{"name": name, **info} for name, info in sorted(found.items(), key=lambda kv: kv[1]["title"].lower())]
+        try:
+            cfg = load_config(host.config_path)
+        except Exception:
+            cfg = FlexConfig()
+        out = []
+        for name, info in sorted(found.items(), key=lambda kv: kv[1]["title"].lower()):
+            port = info.get("port")
+            entries = [n for n, spec in cfg.instruments.items()
+                       if port and spec.driver == "flex.remote" and urlsplit(spec.address).port == port]
+            out.append({"name": name, **info, "running": bool(port) and listening(port), "entries": entries})
+        return out
 
     @app.post("/api/apps/{name}/open")
     def open_app(name: str):

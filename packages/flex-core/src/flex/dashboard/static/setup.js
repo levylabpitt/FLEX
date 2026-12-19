@@ -128,46 +128,62 @@ function setupStation(box) {
 // Where an app's instrument is on the station shown: held, released (with since when), absent.
 function appInstrument(app, s) {
   if (!s?.ok) return { state: "off" };
-  if (!app.instrument) return { state: "none" };
-  for (const [name, inst] of Object.entries(s.instruments || {}))
-    if (inst.class === app.instrument) return { state: "held", name, partOf: inst.part_of };
-  for (const [top, r] of Object.entries(s.released || {}))
-    for (const [name, cls] of Object.entries(r.classes || {}))
-      if (cls === app.instrument) return { state: "released", name, top, since: r.since };
-  return { state: "absent" };
+  // an app that owns its hardware and serves it: flex.toml lists it as flex.remote at its port
+  for (const name of app.entries || []) {
+    if (s.instruments?.[name]) return { state: "served", name };
+    if (s.failed?.[name]) return { state: "unreached", name, error: s.failed[name] };
+  }
+  if (app.instrument) {
+    for (const [name, inst] of Object.entries(s.instruments || {}))
+      if (inst.class === app.instrument) return { state: "held", name, partOf: inst.part_of };
+    for (const [top, r] of Object.entries(s.released || {}))
+      for (const [name, cls] of Object.entries(r.classes || {}))
+        if (cls === app.instrument) return { state: "released", name, top, since: r.since };
+  }
+  return { state: app.port ? "unlisted" : app.instrument ? "absent" : "none" };
 }
 
 async function setupApps(box) {
-  const apps = await api("/api/apps");
+  let apps = await api("/api/apps");
   const render = () => {
     const s = ST.station, local = !!s?.local, lease = s?.ok ? s.lease : null;
     const rows = apps.map(a => {
       const i = appInstrument(a, s);
+      const running = a.port ? (a.running ? `<span class="dot ok"></span> running, serving on port ${a.port}`
+        : `<span class="dot"></span> <span class="faint">not running (serves on port ${a.port})</span>`) : "";
       const status = {
         off: '<span class="faint">station not reachable</span>',
         none: '<span class="faint">no instrument declared</span>',
         absent: '<span class="faint">not in this station\'s flex.toml</span>',
+        unlisted: `<span class="faint">not in this station's flex.toml: add</span> <code>[instruments.&lt;name&gt;] driver = "flex.remote", address = "tcp://localhost:${a.port}"</code>`,
+        served: a.running ? `<span class="dot ok"></span> FLEX uses it as <code>${esc(i.name)}</code>`
+          : `<span class="dot warn"></span> FLEX lists it as <code>${esc(i.name)}</code>; its requests fail until the app runs again`,
+        unreached: `<span class="dot warn"></span> listed as <code>${esc(i.name)}</code>, not connected <span class="faint">${a.running ? "" : "(start the app)"}</span>`,
         held: `<span class="dot ok"></span> held by FLEX as <code>${esc(i.name)}</code>${i.partOf ? ` <span class="faint">(part of ${esc(i.partOf)})</span>` : ""}`,
         released: `<span class="dot warn"></span> released: <code>${esc(i.name)}</code> <span class="faint">${i.since ? ago(i.since) : ""}${i.top && i.top !== i.name ? `, with ${esc(i.top)}` : ""}</span>`,
       }[i.state];
       const who = i.top || i.name;
-      const action = i.state === "held" && !i.partOf
-        ? `<button class="btn small" ${lease ? `disabled title="${esc(lease)} holds the station"` : 'title="Close it in FLEX so the app can open the hardware itself"'} onclick="handOver('release','${esc(who)}','${esc(a.title)}')">Release</button>`
-        : i.state === "released"
-          ? `<button class="btn small primary" ${lease ? `disabled title="${esc(lease)} holds the station"` : 'title="Connect it in FLEX again. Close the app first."'} onclick="handOver('acquire','${esc(who)}','${esc(a.title)}')">Acquire</button>` : "";
-      const open = local ? `<button class="btn small" title="Start the app on this PC" onclick="openApp('${esc(a.name)}','${esc(a.title)}')">Open</button>` : "";
+      let action = "";
+      if (i.state === "unreached" && a.running)
+        action = `<button class="btn small primary" title="${esc(i.error || "")}" onclick="handOver('acquire','${esc(who)}','${esc(a.title)}')">Connect</button>`;
+      else if (i.state === "held" && !i.partOf)
+        action = `<button class="btn small" ${lease ? `disabled title="${esc(lease)} holds the station"` : 'title="Close it in FLEX so the app can open the hardware itself"'} onclick="handOver('release','${esc(who)}','${esc(a.title)}')">Release</button>`;
+      else if (i.state === "released")
+        action = `<button class="btn small primary" ${lease ? `disabled title="${esc(lease)} holds the station"` : 'title="Connect it in FLEX again. Close the app first."'} onclick="handOver('acquire','${esc(who)}','${esc(a.title)}')">Acquire</button>`;
+      const open = local && !a.running ? `<button class="btn small" title="Start the app on this PC" onclick="openApp('${esc(a.name)}','${esc(a.title)}')">Open</button>` : "";
       return `<tr><td><b>${esc(a.title)}</b><div class="faint" style="font-size:12px">${esc(a.description)}</div></td>
-        <td>${status}</td><td class="num">${action} ${open}</td></tr>`;
+        <td>${running}</td><td>${status}</td><td class="num">${action} ${open}</td></tr>`;
     });
     box.innerHTML = `<div class="box"><h2>Apps<span class="r">${apps.length} installed beside this FLEX</span></h2>
-      ${simpleTable(["app", "its instrument on " + esc(s?.ok ? s.station : "the station"), ""], rows, "No apps installed. An app is a package in <code>apps/</code>, installed with <code>pip install -e</code>.")}
-      <div class="why">An app's window and FLEX never use the hardware at the same time. <b>Release</b> closes the instrument in FLEX so the app can open it;
-        runs, ELVIS and this dashboard cannot use it meanwhile, and Make safe leaves it alone. <b>Acquire</b> connects it again from flex.toml once the app is closed.
-        Some apps also work through FLEX without a release, and show a FLEX badge when they do. Restarting the station acquires everything.</div></div>`;
+      ${simpleTable(["app", "running", "its instrument on " + esc(s?.ok ? s.station : "the station"), ""], rows, "No apps installed. An app is a package in <code>apps/</code>, installed with <code>pip install -e</code>.")}
+      <div class="why">Each app owns its hardware and serves it on its own port, like the LabVIEW apps serve the lock-in; FLEX lists it with
+        <code>driver = "flex.remote"</code>. The app's window keeps working while FLEX uses it: while a run holds the station, the window shows what the run does
+        and its controls wait. An app started after FLEX connects by itself; <b>Connect</b> retries. Quitting an app takes its instrument out of FLEX until it runs again.</div></div>`;
   };
   render();
-  ST.hooks.station = render;
-  ST.hooks.reshape = render;
+  const refresh = async () => { try { apps = await api("/api/apps"); render(); } catch (e) { /* keep the last list */ } };
+  ST.hooks.station = refresh;
+  ST.hooks.reshape = refresh;
 }
 
 async function handOver(action, name, title) {
@@ -176,7 +192,7 @@ async function handOver(action, name, title) {
     `FLEX closes ${name} (and its parts) so ${title} can open the hardware. Runs, ELVIS and the Bench cannot use it until you acquire it again.`, "Release")) return;
   try {
     const r = await post(`/api/stations/${action}`, { address: address(), instrument: name });
-    toast(release ? `${name} released` : `${name} connected again`, esc(release ? `${title} can open it now.` : (r.names || []).join(", ")));
+    toast(release ? `${name} released` : `${name} connected`, esc(release ? `${title} can open it now.` : (r.names || []).join(", ")));
   } catch (e) { toast(`Could not ${action} ${name}`, esc(e.message), true, 9000); }
   await loadStation();
 }

@@ -10,8 +10,9 @@ spectrum at a series of wedge positions; the retrieval turns that trace into
 the pulse: its spectral phase, its shape in time, and its duration against
 the transform limit.
 
-The app works on its own, and through FLEX when FLEX runs the d-scan, so runs,
-the dashboard and AI agents use the same device the app shows.
+The app owns the device and serves it to FLEX on port 29522, the way the LabVIEW
+apps serve the lock-in, so runs, the dashboard and AI agents use the same device
+the app shows, and the window keeps working while they do.
 
 ## Install
 
@@ -38,15 +39,18 @@ what to install.
 Double-click **d-scan**, or:
 
 ```
-flex-dscan                      # through FLEX if FLEX runs the d-scan, otherwise on its own
-flex-dscan --sim                # the simulation, no hardware
+flex-dscan                      # opens the device, serves it to FLEX on port 29522
+flex-dscan --sim                # the simulation, no hardware (served the same way)
+flex-dscan --headless           # no window, for overnight runs: serves until Ctrl+C
+flex-dscan --port 0             # not served to FLEX
 flex-dscan --serial DM240913    # a particular device
-flex-dscan --station tcp://pc:29500
+flex-dscan --station tcp://pc:29500   # the d-scan of a FLEX station on another PC
 flex-dscan --unit insertion     # positions in mm of glass instead of stage mm
 ```
 
-`--standalone` opens the device directly and refuses to start while FLEX holds
-it.
+The window works through the app's own server, so its commands queue with
+FLEX's. While a FLEX run holds the d-scan the badge says so, the window keeps
+showing live data, and its changes are refused with the name of the run.
 
 | Tab | Shows and does |
 |---|---|
@@ -59,6 +63,17 @@ Saved measurements (`.npz` with every array, `.json` with the numbers) and the
 session log go to `<FLEX data root>\dscan\<date>\`.
 
 ## In a FLEX station
+
+With the app running (it connects by itself when started after FLEX):
+
+```toml
+[instruments.dscan]
+driver = "flex.remote"
+address = "tcp://localhost:29522"
+```
+
+Or, with no window, FLEX opens the device itself (the app then works through
+the station):
 
 ```toml
 [instruments.dscan]

@@ -40,11 +40,15 @@ class Session(QObject):
     scan_result = Signal(object)  # dict with arrays, or None
     retrieval_result = Signal(object)
 
-    def __init__(self, dscan: Any, *, sim: bool, station: Any = None):
+    def __init__(self, dscan: Any, *, sim: bool, station: Any = None, server: Any = None):
+        """``station``: the client the d-scan is reached through. ``server``: this app's own
+        server (:class:`flex.appkit.AppServer`) when the app owns the device and serves it to
+        FLEX; ``station`` is then a client of that server."""
         super().__init__()
-        self.dscan, self.sim, self.station = dscan, sim, station
-        self.station_name = station.name if station is not None else None
-        self.station_address = station.address if station is not None else ""
+        self.dscan, self.sim, self.station, self.server = dscan, sim, station, server
+        through_flex = station is not None and server is None
+        self.station_name = station.name if through_flex else None
+        self.station_address = station.address if through_flex else ""
         self.state: dict[str, Any] = {}
         self.live = True
         self.last_scan: dict[str, Any] | None = None
@@ -130,7 +134,12 @@ class Session(QObject):
         try:
             if self.station is not None:
                 self.station.close()
-            else:
+            if self.server is not None:  # ours: stop serving, then close the device
+                device = self.server.station.instruments.get("dscan")
+                self.server.close()
+                if device is not None:
+                    device.close()
+            elif self.station is None:
                 self.dscan.close()
         except Exception as e:
             log.warning("closing: %s", e)

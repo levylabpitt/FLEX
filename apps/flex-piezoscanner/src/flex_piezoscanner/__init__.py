@@ -1,9 +1,10 @@
 """PiezoScanner: piezo stage raster scanning on NI DSA cards (PXIe-4461) through NI-DAQmx.
 
-The package is a desktop app (``flex-piezoscanner``) and a FLEX instrument
-(``driver = "piezoscanner"`` in flex.toml; see :mod:`flex_piezoscanner.instrument`).
-One of the two holds the hardware at a time: when FLEX holds it, the app offers
-to release it from FLEX and gives it back when it closes.
+The app (``flex-piezoscanner``) owns the DAQ cards and serves the scanner to FLEX
+on port 29520 (see :mod:`flex_piezoscanner.serving`), the way the LevyLab LabVIEW
+apps serve theirs; FLEX lists it as ``driver = "flex.remote"``. The window keeps
+working while FLEX runs, and shows what a run does. The instrument can also be
+built directly (``driver = "piezoscanner"``) when no window is wanted.
 """
 
 __version__ = "2.3.0"
@@ -15,4 +16,5 @@ APP = {
     "module": "flex_piezoscanner",  # started as `pythonw -m flex_piezoscanner`
     "guide": "guide.md",  # for AI agents: how to use the scanner (served by flex-mcp's guide)
     "instrument": "flex_piezoscanner.instrument.PiezoScanner",  # its instrument class, for the dashboard
+    "port": 29520,  # where the app serves its instrument (flex.remote)
 }

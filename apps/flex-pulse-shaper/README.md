@@ -6,10 +6,10 @@ Control of the lab's 4f pulse shaper:
 
 Polarizers parallel (both horizontal); the SLM's two masks sit at ±45°.
 
-The package is a desktop app that works on its own, and a FLEX instrument. When
-FLEX runs the shaper, the app works through the FLEX station instead of opening
-the instruments itself, so runs, the FLEX dashboard and AI agents use the same
-shaper the app shows.
+The package is a desktop app and a FLEX instrument. The app opens the SLM and the
+spectrometer and serves the shaper to FLEX on port 29524, the way the LabVIEW
+apps serve the lock-in, so runs, the FLEX dashboard and AI agents use the same
+shaper the app shows, and the window keeps working while they do.
 
 ## Install
 
@@ -39,16 +39,17 @@ Manager should then show "Jenoptik SLM-S".
 Double-click **Pulse shaper**, or:
 
 ```
-flex-pulse-shaper                  # through FLEX if FLEX runs the shaper, otherwise on its own
-flex-pulse-shaper --sim            # simulated instruments, no hardware
+flex-pulse-shaper                  # opens the SLM and spectrometer, serves the shaper on port 29524
+flex-pulse-shaper --sim            # simulated instruments, no hardware (served the same way)
+flex-pulse-shaper --headless       # no window, for overnight runs: serves until Ctrl+C
+flex-pulse-shaper --port 0         # not served: the window opens the parts itself
 flex-pulse-shaper --station tcp://pc:29500   # the shaper of a FLEX station on another PC
 ```
 
-`--standalone` opens the instruments directly and refuses to start while FLEX
-holds them. When the app works through FLEX, a **FLEX** badge shows the
-station's name beside the status chips; while a run controls the station the
-live spectrum continues and changes from the app are refused with the name of
-the run.
+The window works through the app's own server, so its commands queue with
+FLEX's. A **FLEX** badge beside the status chips shows whether FLEX is
+connected; while a FLEX run holds the shaper the live spectrum continues and
+changes from the window are refused with the name of the run.
 
 - **Status strip** (tab-bar corner): spectrometer, SLM (temperature, voltage
   modes, 30 min warm-up) and active calibration (amber when the SLM
@@ -69,6 +70,20 @@ the run.
   Apply or closed-loop Optimize, save and load shapes.
 
 ## In a FLEX station
+
+With the app running (it connects by itself when started after FLEX):
+
+```toml
+[instruments.shaper]
+driver = "flex.remote"
+address = "tcp://localhost:29524"
+```
+
+The served shaper also has `connect_spectrometer`, `connect_slm` and their
+`disconnect_` counterparts, which the window's Connect buttons use.
+
+Or, with no window, FLEX opens the parts itself (the app then works through the
+station):
 
 ```toml
 [instruments.slm]

@@ -21,10 +21,11 @@ from PySide6.QtWidgets import (
     QMessageBox, QToolButton, QWidget,
 )
 
-from flex.gui.widgets import FlexBadge
+from flex.gui.widgets import FlexLinkBadge
 
 from .. import __version__
 from ..core import load_position, open_rig
+from ..serving import PORT, AppRunning, serve
 from ..core.analysis import fit_plane
 from ..core.config import config_path, load_config, save_config
 from ..core.engine import Engine, ScanOutcome
@@ -45,68 +46,6 @@ STATE_TEXT = {"idle": "Idle", "moving": "Moving", "scanning": "Scanning", "line"
               "fault": "Fault"}
 BUSY = ("scanning", "sweeping", "optimizing", "generating")
 _windows: list = []   # keeps replacement windows alive across a hardware restart
-INSTRUMENT = "flex_piezoscanner.instrument.PiezoScanner"  # FLEX's class for the scanner
-
-
-class Cancelled(Exception):
-    """The user chose not to start (FLEX keeps the hardware)."""
-
-
-def take_from_flex(config) -> str | None:
-    """Before opening the real hardware: if FLEX holds the scanner, ask to release it.
-
-    Returns the name of FLEX's instrument this window may give back on close (it held it,
-    or had released it already), or None when FLEX is not involved. Choosing the simulator
-    sets ``config.daq.simulate``; choosing to quit raises :class:`Cancelled`.
-    """
-    from flex.appkit import flex_status, release_from_flex
-
-    status = flex_status(INSTRUMENT, client="PiezoScanner window")
-    if status["state"] == "released":
-        return status["instrument"]
-    if status["state"] != "held":
-        return None
-    name, station, lease = status["instrument"], status["station"], status["lease"]
-    box = QMessageBox(QMessageBox.Icon.Question, "PiezoScanner",
-                      f"FLEX (station {station}) is running the piezo scanner as '{name}', "
-                      "so it holds the DAQ cards.")
-    if lease:
-        box.setInformativeText(f"{lease} is using the station, so FLEX cannot release it now. "
-                               "Wait for the run to end, or use the simulator.")
-        release = None
-    else:
-        box.setInformativeText("Release it from FLEX so this window can use the hardware? Runs and "
-                               "ELVIS cannot use the scanner until this window closes, which gives it "
-                               "back to FLEX.")
-        release = box.addButton("Release from FLEX", QMessageBox.ButtonRole.AcceptRole)
-        box.setDefaultButton(release)
-    sim = box.addButton("Use the simulator", QMessageBox.ButtonRole.ActionRole)
-    box.addButton("Quit", QMessageBox.ButtonRole.RejectRole)
-    box.exec()
-    if box.clickedButton() is sim:
-        config.daq.simulate = True
-        return None
-    if release is None or box.clickedButton() is not release:
-        raise Cancelled()
-    try:
-        release_from_flex(INSTRUMENT, client="PiezoScanner window")
-    except Exception as exc:  # noqa: BLE001 - FLEX refused: say why, and do not start
-        QMessageBox.warning(None, "PiezoScanner", f"FLEX did not release the scanner: {exc}")
-        raise Cancelled() from None
-    return name
-
-
-def give_back_to_flex(name: str) -> None:
-    """After closing the hardware: FLEX connects its instrument again (best effort)."""
-    from flex.appkit import return_to_flex
-
-    try:
-        return_to_flex(name, client="PiezoScanner window")
-    except Exception as exc:  # noqa: BLE001 - the window is closing; the dashboard can retry
-        print(f"Could not give the scanner back to FLEX: {exc}. Acquire '{name}' in the "
-              "dashboard (Setup, Apps).", flush=True)
-
-
 def _fmt_duration(s: float) -> str:
     if not np.isfinite(s):
         return "—"
@@ -136,15 +75,18 @@ class _Profile:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, flex_name: str | None = None):
-        """``flex_name``: FLEX's instrument a previous window already took over (a restart
-        after Settings → Hardware), so FLEX is not asked again."""
+    def __init__(self, *, port: int | None = PORT, simulate: bool = False):
+        """``port``: where the scanner is served to FLEX (None: not served). ``simulate``:
+        the simulator, whatever config.yaml says."""
         super().__init__()
+        self.port = port
         self.settings = QSettings()
         self.dark = self.settings.value("dark", True, type=bool)
         self.data_dir = self.settings.value(
             "data_dir", os.path.join(os.path.expanduser("~"), "Documents", "PiezoScanner"))
         self.config, cfg_error = load_config()
+        if simulate:
+            self.config.daq.simulate = True
         self.presets = PresetStore()
         self._session: dict | None = None
         self._shown_spec: ScanSpec | None = None     # geometry of the image on screen
@@ -152,20 +94,19 @@ class MainWindow(QMainWindow):
         self._shut = False
 
         # -- hardware -----------------------------------------------------------------
-        # FLEX and this window never hold the cards together: take them over from FLEX first
-        # (open_rig's hardware lock is the backstop), and give them back on close
-        self.flex_name = flex_name
-        if flex_name is None and not self.config.daq.simulate:
-            self.flex_name = take_from_flex(self.config)
-        self._give_back = True
-        try:
-            self.rig, fallback = open_rig(self.config)
-        except Exception:
-            if self.flex_name:
-                give_back_to_flex(self.flex_name)
-            raise
+        # This window owns the cards (open_rig's hardware lock keeps anyone else off) and
+        # serves the same engine to FLEX on its port, the way the LabVIEW apps serve theirs
+        self.rig, fallback = open_rig(self.config)
         position = load_position() or _json(self.settings, "position", {})
         self.engine = Engine(self.rig, self.config, position, remember=not self.rig.simulated)
+        self.served = self.server = None
+        self._held = ""          # the FLEX run holding the scanner: controls locked meanwhile
+        serve_problem = ""
+        if port is not None:
+            try:
+                self.served, self.server = serve(self.engine, self.config, port=port)
+            except AppRunning as exc:
+                serve_problem = str(exc)
         self.limits = self.engine.limits
         self.position = dict(self.engine.position)
         self.units = Units(self.config, self.settings.value("calibrated", True, type=bool))
@@ -212,6 +153,8 @@ class MainWindow(QMainWindow):
         self._refresh_units()
         if fallback:
             self.statusBar().showMessage(f"Hardware unavailable → simulator: {fallback}", 15000)
+        elif serve_problem:
+            self.statusBar().showMessage(f"Not serving to FLEX: {serve_problem}", 15000)
         if cfg_error:
             QMessageBox.warning(self, "Configuration", cfg_error)
         uncal = [a.upper() for a in self.engine.axes if not self.config.profile(a).calibrated]
@@ -279,11 +222,10 @@ class MainWindow(QMainWindow):
         self.lbl_warn = QLabel()
         self.lbl_warn.setStyleSheet("color: #f5a524;")
         sb.addWidget(self.lbl_hw)
-        self.flex_badge = FlexBadge(
-            INSTRUMENT, through_station=False, simulated=self.rig.simulated,
-            released_tip="FLEX released the scanner so this window has the DAQ cards.\n"
-                         "Closing this window gives it back to FLEX.")
-        sb.addWidget(self.flex_badge)
+        if self.server is not None:
+            self.flex_badge = FlexLinkBadge(self.server)
+            self.flex_badge.held.connect(self._set_held)
+            sb.addWidget(self.flex_badge)
         sb.addWidget(self.lbl_state)
         sb.addWidget(self.lbl_warn)
         sb.addPermanentWidget(self.lbl_cursor)
@@ -327,8 +269,8 @@ class MainWindow(QMainWindow):
         self.images.hovered.connect(self.lbl_cursor.setText)
         lv = self.locate
         lv.locate_requested.connect(self.run_locate)
-        lv.goto_requested.connect(lambda a, v: self.bridge.watch(self.engine.approach(**{a: v}),
-                                                                 err=self._error))
+        lv.goto_requested.connect(lambda a, v: self._refuse_held() or self.bridge.watch(
+            self.engine.approach(**{a: v}), err=self._error))
         lv.optimize_requested.connect(self.run_optimize)
         lv.stop_requested.connect(self.engine.stop)
         lv.add_point.connect(self.add_plane_point)
@@ -336,7 +278,7 @@ class MainWindow(QMainWindow):
         lv.clear_plane.connect(self.clear_plane)
         self.scope.move_requested.connect(lambda a, v: self.move({a: v}))
         self.scope.generate_requested.connect(
-            lambda spec: self.bridge.watch(self.engine.generate(spec), err=self._error))
+            lambda spec: self._refuse_held() or self.bridge.watch(self.engine.generate(spec), err=self._error))
         self.scope.stop_requested.connect(self.engine.stop)
 
         QShortcut(QKeySequence("F5"), self, lambda: self.start_scan(self.sidebar.last_down))
@@ -353,6 +295,7 @@ class MainWindow(QMainWindow):
         b.position_changed.connect(self._position_changed)
         b.lines_ready.connect(self._lines_ready)
         b.slice_event.connect(self._slice_event)
+        b.scan_started.connect(self._scan_started)
         b.progress.connect(self._progress)
         b.profile.connect(self.scope.set_profile)
         b.sweep.connect(self.locate.show_sweep)
@@ -595,6 +538,61 @@ class MainWindow(QMainWindow):
         self.lbl_state.setStyleSheet("color: #e5484d;" if state == "fault" else "")
         if state in ("sweeping", "optimizing") and not self.locate_dock.isHidden():
             self.locate_dock.raise_()
+        s = self._session
+        if s is not None and s.get("external") and state != "scanning":
+            self._finish_session(True)
+            self.statusBar().showMessage("FLEX's scan ended (FLEX saved it)", 15000)
+        self._apply_lock(state)
+
+    # ==================================================================================
+    # FLEX
+    # ==================================================================================
+    def _set_held(self, holder: str) -> None:
+        """A FLEX run holds the scanner (``holder``), or let go (""). Meanwhile the window
+        shows everything the run does, and only Stop stays available."""
+        self._held = holder
+        self._state_changed(self.engine.state)
+        self.statusBar().showMessage(f"{holder} is using the scanner: controls locked until it ends"
+                                     if holder else "The FLEX run ended: controls unlocked", 10000)
+
+    def _apply_lock(self, state: str) -> None:
+        if not self._held:
+            return
+        sb, lv, sc = self.sidebar, self.locate, self.scope
+        sb.btn_start.setEnabled(state == "scanning")  # Stop
+        sb.btn_down.setEnabled(False)
+        sb.btn_line.setEnabled(False)
+        lv.btn_locate.setEnabled(state == "sweeping")
+        lv.btn_opt.setEnabled(state == "optimizing")
+        lv.btn_goto.setEnabled(False)
+        lv.btn_add.setEnabled(False)
+        sc.btn_gen.setEnabled(state == "generating")
+        for sp in sc.out_spin.values():
+            sp.setEnabled(False)
+
+    def _refuse_held(self) -> bool:
+        """True (and say so) while a FLEX run holds the scanner."""
+        if self._held:
+            self.statusBar().showMessage(f"{self._held} is using the scanner: wait for it to end "
+                                         "(Stop still works)", 8000)
+        return bool(self._held)
+
+    def _scan_started(self, spec: ScanSpec) -> None:
+        """A scan this window did not start (FLEX's): show it as it builds. FLEX saves it."""
+        if self._session is not None:
+            return  # our own
+        names = [i.name for i in self.engine.inputs]
+        if [v.name for v in self.images.views] != names:
+            self.images.set_channels(names)
+        stack = np.full((len(names), spec.n_slices, spec.n_slow, spec.n_fast), np.nan, dtype=np.float32)
+        self._shown_spec = spec
+        self.images.begin(stack, self._frame(spec), self._stack_labels(spec))
+        lo, hi = spec.fast_range
+        self._session = {"spec": spec, "stack": stack, "file": None, "t0": time.monotonic(),
+                         "last_slice": 0, "saved": set(), "external": True,
+                         "xs": lo + (hi - lo) * (np.arange(spec.n_fast) + 0.5) / spec.n_fast}
+        self.sidebar.progress.setValue(0)
+        self.statusBar().showMessage("Showing FLEX's scan", 8000)
 
     def _error(self, message: str) -> None:
         self.statusBar().showMessage(message, 15000)
@@ -604,13 +602,13 @@ class MainWindow(QMainWindow):
     # ==================================================================================
     def move(self, targets: dict[str, float]) -> None:
         """Move to ``targets`` (volts)."""
-        if self.engine.state in BUSY:
+        if self.engine.state in BUSY or self._refuse_held():
             return
         volts = {a: v for a, v in targets.items() if a in self.limits}
         self.bridge.watch(self.engine.move(**volts), err=self._error)
 
     def jog(self, axis: str, sign: int) -> None:
-        if axis not in self.limits or self.engine.state in BUSY:
+        if axis not in self.limits or self.engine.state in BUSY or self._refuse_held():
             return
         u = self.units
         step = self.sidebar.jog_step.value() * sign
@@ -634,7 +632,7 @@ class MainWindow(QMainWindow):
     # scanning
     # ==================================================================================
     def start_scan(self, down: bool | None = None) -> None:
-        if self.engine.state in BUSY or self.engine.state == "line":
+        if self.engine.state in BUSY or self.engine.state == "line" or self._refuse_held():
             return
         ss = self.read_settings()
         if down is not None:
@@ -714,6 +712,9 @@ class MainWindow(QMainWindow):
         if not on:
             self.engine.stop()
             return
+        if self._refuse_held():
+            self.sidebar.btn_line.setChecked(False)
+            return
         self.scope_dock.show()
         self.scope_dock.raise_()
         self.scope.mode.setCurrentText("Line profile")
@@ -723,11 +724,15 @@ class MainWindow(QMainWindow):
     # locate / optimize / plane
     # ==================================================================================
     def run_locate(self, axis, v_from, v_to, seconds, channel, mode, level, refine) -> None:
+        if self._refuse_held():
+            return
         n = int(min(1000, max(16, seconds * self.engine.fs // 8)))
         self.bridge.watch(self.engine.locate(SweepSpec(axis, v_from, v_to, n, seconds),
                                              channel, mode, level, refine), err=self._error)
 
     def run_optimize(self, channel, ranges, mode, iterations, level) -> None:
+        if self._refuse_held():
+            return
         dur = self.locate.duration.value()
 
         def done(r):
@@ -864,12 +869,13 @@ class MainWindow(QMainWindow):
         if self.engine.busy:
             QMessageBox.information(self, "Hardware", "Stop the running operation first.")
             return
+        if self._refuse_held():
+            return
         dlg = HardwareDialog(self.config, self)
         if dlg.exec():
             save_config(dlg.result_config())
-            self._give_back = False  # the new window keeps the hardware from FLEX
             self._shutdown()
-            new = MainWindow(flex_name=self.flex_name)
+            new = MainWindow(port=self.port)
             _windows.append(new)
             new.show()
             self.close()
@@ -931,15 +937,22 @@ class MainWindow(QMainWindow):
             return
         self._shut = True
         self._save()
+        if self.server is not None:  # FLEX loses the scanner until the app runs again
+            self.server.close()
+            self.served.close()
         self.engine.stop()
         self.bridge.stop()
         self.engine.shutdown()
         self._finish_session(False)
-        if self.flex_name and self._give_back and not self.rig.simulated:
-            give_back_to_flex(self.flex_name)
 
     def closeEvent(self, event) -> None:
-        if self.engine.state == "scanning" and not self._shut:
+        if self._held and not self._shut:
+            r = QMessageBox.question(self, "Quit", f"{self._held} is using the scanner. Quitting "
+                                     "stops it, and the run will fail. Quit anyway?")
+            if r != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+        elif self.engine.state == "scanning" and not self._shut:
             r = QMessageBox.question(self, "Quit", "A scan is running. Stop it and quit?")
             if r != QMessageBox.StandardButton.Yes:
                 event.ignore()

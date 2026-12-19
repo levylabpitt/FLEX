@@ -127,19 +127,46 @@ as a shortcut with `flex shortcuts --app pulse-shaper`.
 
 ### The program and the station
 
-An app's program works in two ways and picks between them when it starts:
+An app **owns its hardware and serves it**, the way the LevyLab LabVIEW apps
+serve the lock-in: its program opens the instruments, and runs a small station
+server of its own (`flex.appkit.AppServer`) on a port of its own. FLEX's
+station lists it with the `flex.remote` driver:
 
-- **On its own**, when FLEX is not running the setup, it opens the
-  instruments itself.
-- **Through the station**, when this PC's FLEX station has the setup in its
-  `flex.toml`, it uses the station's composite instead. Every operation goes
-  through the station, so runs, the dashboard and AI agents use the same
-  setup the program shows, and the station's rules apply. While a run holds
-  the station the program keeps showing live data, and its changes are
-  refused with the name of the run.
+```toml
+[instruments.piezo]
+driver = "flex.remote"
+address = "tcp://localhost:29520"
+```
 
-A program must never open the instruments while the station holds them. If
-asked to (`--standalone`), the pulse shaper refuses and says why.
+| App | Port (commands / events) |
+|---|---|
+| PiezoScanner | 29520 / 29521 |
+| d-scan | 29522 / 29523 |
+| Pulse shaper | 29524 / 29525 |
+
+Every operation and parameter of the app's instrument appears in FLEX, so runs,
+the dashboard and AI agents use the same setup the program shows, while the
+program keeps working:
+
+- **The run lease goes along.** While a run holds FLEX's station, it holds
+  the app's server too: the program keeps showing live data, and its changes
+  are refused (or its controls locked) with the name of the run. If FLEX's
+  station disappears holding it, the app's server lets the lease run out and
+  makes the instrument safe.
+- **One line of commands.** The d-scan and pulse shaper windows work through
+  their app's own server, so their commands queue with FLEX's. PiezoScanner's
+  window reads its engine directly, for the full-rate scope, and shows scans
+  FLEX starts as they build.
+- **Starting and stopping.** An app started after FLEX asks FLEX to connect
+  it; the dashboard's Setup, Apps tab shows which apps run and retries with
+  Connect. Quitting an app takes its instrument out of FLEX until it runs
+  again; `--headless` serves without a window, for overnight runs.
+
+FLEX can also open an app's hardware itself (`driver = "pulse_shaper"`,
+`"sphere.dscan"`, `"piezoscanner"`); the program then works through the
+station. A program never opens the instruments while the station holds them.
+A station can also *release* an instrument it opened, for another program to
+use, and *acquire* it again afterwards.
 
 The way to make both modes cheap is to let **the program talk to the
 composite instrument, and only through its operations.** On its own, the

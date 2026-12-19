@@ -11,6 +11,13 @@ When this PC's station has an instrument of that class, the program gets the
 station's (and must never open the hardware itself); otherwise it gets the
 local one.
 
+An app can also own its hardware and serve it, the way the LevyLab LabVIEW apps
+serve the lock-in: :class:`AppServer` runs a small station of the app's own on a
+port of its own, and FLEX's station lists it with the ``flex.remote`` driver
+(:mod:`flex.remote`). The app's window keeps working while FLEX runs: a run's
+lease reaches the app's server, so the window's changes wait for the run, and
+:func:`flex_link` tells the window whether FLEX is connected (for a badge).
+
 A station can also *release* an instrument, so that a program opens the hardware
 itself while FLEX keeps it listed, and *acquire* it again afterwards.
 :func:`flex_status` tells a program which is the case (for a badge in its
@@ -20,8 +27,11 @@ window), :func:`release_from_flex` and :func:`return_to_flex` do the handover.
 from __future__ import annotations
 
 import socket
+import threading
+import time
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 from flex.config import load_config
 from flex.station import listening
@@ -152,3 +162,114 @@ def return_to_flex(name: str, address: str = "", *, client: str = "", timeout: f
     if target is None:
         return []
     return _ask(*target, "acquire", client, timeout, instrument=name)
+
+
+# -- apps that own their hardware and serve it ------------------------------------------
+
+class AppRunning(RuntimeError):
+    """The app's port is taken: the app (or something else) already runs there."""
+
+
+class AppServer:
+    """An app's own station server, for the instruments the app opened itself.
+
+    ``instruments``: name -> instrument, parts before the composites that use them.
+    FLEX's station connects with ``driver = "flex.remote"`` and ``address =
+    "tcp://localhost:<port>"``; the app's window can connect too (:meth:`connect`), so
+    that its commands queue with FLEX's and wait while a run holds the instrument.
+    Without ``token`` it listens on this PC only. The caller closes the instruments
+    after :meth:`close`.
+    """
+
+    def __init__(self, title: str, instruments: dict[str, Any], port: int | None, *, token: str = ""):
+        import zmq
+
+        from flex.config import FlexConfig
+        from flex.server import StationServer
+        from flex.station import Station
+
+        self.title = title
+        self.station = Station(instruments, name=title, config=FlexConfig())
+        try:
+            self.server = StationServer(self.station, port=port, token=token, monitor={})
+        except zmq.ZMQError as e:
+            raise AppRunning(f"Port {port} is taken: is {title} already running? ({e})") from e
+        self.server.start()
+        self.port = self.server.port  # None binds a random one (tests)
+        self.address = f"tcp://127.0.0.1:{self.port}"
+        self._token = token
+
+    def lease(self) -> str | None:
+        """Who holds the instrument (a FLEX run, through FLEX's station), or None."""
+        lease = self.server._lease
+        if lease and time.monotonic() <= lease["expires"]:
+            return str(lease["holder"])
+        return None
+
+    def connect(self, client: str):
+        """A :class:`~flex.client.RemoteStation` on this server, for the app's window."""
+        from flex.client import RemoteStation
+
+        return RemoteStation(self.address, timeout=30.0, token=self._token, client=client)
+
+    def announce(self, client: str = "") -> None:
+        """Let FLEX's station connect now, if it lists this app and could not reach it
+        when it started (in the background; never raises)."""
+        threading.Thread(target=announce_to_flex, args=(self.server.port, client or self.title),
+                         daemon=True, name="flex-announce").start()
+
+    def close(self) -> None:
+        self.server.stop()
+
+
+def remote_entries(port: int) -> list[str]:
+    """The instruments this PC's flex.toml serves from the app on ``port`` (flex.remote)."""
+    try:
+        cfg = load_config()
+    except Exception:
+        return []
+    return [name for name, spec in cfg.instruments.items()
+            if spec.driver == "flex.remote" and urlsplit(spec.address).port == port]
+
+
+def announce_to_flex(port: int, client: str = "") -> list[str]:
+    """Ask this PC's FLEX station to connect the instruments it serves from the app on
+    ``port`` that failed to connect (the app was not running yet). Returns their names."""
+    names = remote_entries(port)
+    try:
+        target = _local_address("")
+        if not names or target is None:
+            return []
+        failed = _ask(*target, "describe", client, 2.0).get("failed") or {}
+        done = []
+        for name in names:
+            if name in failed:
+                _ask(*target, "acquire", client, 30.0, instrument=name)
+                done.append(name)
+        return done
+    except Exception:
+        return []
+
+
+def flex_link(port: int, *, client: str = "", timeout: float = 1.0) -> dict[str, Any]:
+    """Whether this PC's FLEX station uses the app serving on ``port``, cheaply enough to
+    poll for a badge: ``{"state", "station", "instrument", "error"}``, where ``state`` is
+    ``"connected"``, ``"failed"`` (listed, not connected: ``error`` says why),
+    ``"absent"`` (FLEX runs without it) or ``"off"``. Never raises."""
+    off = {"state": "off", "station": None, "instrument": None, "error": None}
+    try:
+        target = _local_address("")
+        if target is None:
+            return off
+        info = _ask(*target, "describe", client or "app badge", timeout)
+    except Exception:
+        return off
+    base = {"station": info.get("station"), "error": None}
+    for name, entry in info.get("instruments", {}).items():
+        if entry.get("class") == "flex.remote.RemoteApp" and urlsplit(entry.get("address") or "").port == port:
+            return {**base, "state": "connected", "instrument": name}
+    failed = info.get("failed") or {}
+    for name in remote_entries(port):
+        if name in failed:
+            return {**base, "state": "failed", "instrument": name, "error": failed[name]}
+    return {**base, "state": "absent", "instrument": None}

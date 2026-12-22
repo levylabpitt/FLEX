@@ -10,6 +10,7 @@ Contact an author for any queries.
 
 from flex.inst.base import Instrument
 from flex.inst.levylab.insttypes.DAQ import DAQ
+from flex.inst.levylab.lockin_stream import STREAM_PORT, LockinStream
 import time
 import os
 from typing import Literal
@@ -23,6 +24,11 @@ os.makedirs(logpath, exist_ok=True)
 class Lockin(Instrument, DAQ):
     def __init__(self, address=_DEFAULT_ADDRESS):
         super().__init__(address, log_file=os.path.join(logpath, "Lockin.log"))
+        # The same TC filters differently before and after 3.11, so keep the version
+        try:
+            self.metadata['idn'] = self.call('IDN', timeout=2)
+        except Exception as e:
+            self.logger.warning(f"Could not read the lock-in version: {e}")
     
     def setAO(self, ao_config:list):
         '''
@@ -109,6 +115,12 @@ class Lockin(Instrument, DAQ):
         self._send_command(cmd, param)
 
     def setREF_TC(self, channel: int, value: float) -> None:
+        """Set the time constant of a reference channel, in seconds.
+
+        Before 3.11 the filter used twice the value set. From 3.11 it uses the value
+        set: the same TC settles twice as fast, with about 1.4x the noise on X and Y.
+        Double the TC to get the old filtering.
+        """
         cmd = 'setREF_TC'
         param = {'Channel': channel, 'TC': value}
         self._send_command(cmd, param)
@@ -125,6 +137,24 @@ class Lockin(Instrument, DAQ):
         cmd = 'setSampling'
         param = {'Fs': freq, '#s': samples}
         self._send_command(cmd, param)
+
+    def setFsOut(self, rate: float) -> float:
+        """Set the output rate in Hz (3.11+); 0 is automatic, from the TC and roll-off.
+
+        The lock-in applies Fs divided by a whole number, so the applied rate can
+        differ from the request. Returns the applied rate.
+        """
+        self._send_command('setFsOut', {'FsOut': max(float(rate), 0.0)})
+        return self.getFsOut()
+
+    def getFsOut(self) -> float:
+        """Output rate in use, in Hz (3.11+)."""
+        result = self._send_command('getFsOut')['result']
+        return result['FsOut'] if isinstance(result, dict) else result
+
+    def getStreamInfo(self) -> dict:
+        """Port, topics, subscriptions and running state of the live stream (3.11+)."""
+        return self._send_command('getStreamInfo')['result']
 
     def setState(self, value: str) -> None:
         cmd = 'setState'
@@ -268,6 +298,19 @@ class Lockin(Instrument, DAQ):
 
 
 # -------------- Custom functions ---------------->
+
+    def stream(self, *topics: str, port: int = STREAM_PORT, timeout: float = 5) -> LockinStream:
+        """Subscribe to the lock-in's live data (3.11+). Default topic: results.
+
+        Topics: state, results, waveforms.ai, waveforms.ao, sweep.ai, sweep.ao,
+        sweep.x, sweep.y; 'waveforms' or 'sweep' subscribes to the whole group.
+
+            with lockin.stream('waveforms.ai') as live:
+                for message in live:
+                    t, v = message.times(), message.channel(1)
+        """
+        host = self._address.rsplit(':', 1)[0]
+        return LockinStream(f"{host}:{port}", topics or ('results',), timeout=timeout)
 
     def get_lockin_result(self, channel: int, param: str, ref: int = 1) -> float:
         key = f"AI{channel}.{param}" if param == "Mean" else f"AI{channel}.Ref{ref}.{param}"

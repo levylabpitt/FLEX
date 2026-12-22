@@ -22,6 +22,14 @@ command once mutating verbs land.
 **command-socket only**, matched by ``ControlHeld`` / ``ControlRevoked`` /
 ``ControlRequired`` exceptions for the arbitration error codes.
 
+**A state poll can trail a command by a few tens of ms** (the service answers
+polls from a separate process), so the first ``get_state()`` after a start can
+still show the old state. :meth:`AFMLitho.approach` / :meth:`AFMLitho.scan` /
+:meth:`AFMLitho.write` handle it: a pass is done when the state was seen busy
+and then left it, or the run record for the start's ``run_id`` says it
+finished. A script polling by hand must do the same -- wait for the change, or
+check ``get_status()['run_id']`` -- not treat the first "idle" as done.
+
 **Asana 07 added scan control**: ``getMode``, ``setMode``, ``startApproach``,
 ``withdraw``, ``setZGain``, ``startScan``, ``setContinuous`` -- the first
 verbs that can drive the tip toward a surface -- plus the blocking
@@ -1581,8 +1589,8 @@ class AFMLitho(Instrument):
     # up front if the instrument is busy (a start verb's own Busy propagates
     # untouched -- nothing of ours started, so there is nothing to abort);
     # otherwise sleep a CAPPED estimate before the first poll, poll
-    # get_state() on the READ socket every `poll` seconds until it leaves the
-    # busy state, raise TimeoutError past `timeout`, and on any OTHER
+    # get_state() on the READ socket every `poll` seconds until it has been
+    # seen busy and left it (or the run record says the run finished), raise TimeoutError past `timeout`, and on any OTHER
     # BaseException while polling -- a timeout, Ctrl-C, anything where this
     # script still holds the token -- call abort() before re-raising. The
     # whole poll runs inside heartbeat_context() so a run longer than a third
@@ -1603,23 +1611,42 @@ class AFMLitho(Instrument):
     # shape, so both are handled the same way: re-raised untouched, never
     # aborted.
 
+    def _run_finished(self, run_id: str | None, busy_state: str) -> bool:
+        """True when the run record for ``run_id`` says the run is over:
+        ``getStatus.run_id`` is the run in flight, or the newest record when
+        nothing runs, so our id with a state other than ``busy_state`` means
+        it finished. Covers a pass too short for a poll to have seen it."""
+        status = self.get_status()
+        return run_id is not None and (
+            status.get("run_id") == run_id and status.get("state") != busy_state
+        )
+
     def _poll_until_state_leaves(
         self,
         busy_state: str,
         *,
+        run_id: str | None = None,
         poll: float,
         timeout: float,
         verb: str,
         heartbeat: Heartbeat | None = None,
     ) -> str:
-        """Poll :meth:`get_state` (read socket) until it is no longer
-        ``busy_state``. Raises ``TimeoutError`` once ``timeout`` seconds have
-        elapsed with the busy state still current, or the held token's
+        """Poll until the pass is done: :meth:`get_state` was seen at
+        ``busy_state`` and then left it, or the run record for ``run_id`` says
+        it finished (:meth:`_run_finished`). The first poll after a start can
+        still show the old state, so "not busy" alone never means done.
+        Raises ``TimeoutError`` after ``timeout`` seconds, or the held token's
         :class:`ControlRevoked` the moment ``heartbeat`` notices it died --
         checked once per iteration, so at most one `poll` period late."""
         deadline = time.monotonic() + timeout
-        state = self.get_state()
-        while state == busy_state:
+        seen_busy = False
+        while True:
+            state = self.get_state()
+            seen_busy = seen_busy or state == busy_state
+            if seen_busy and state != busy_state:
+                return state
+            if not seen_busy and self._run_finished(run_id, busy_state):
+                return state
             if (
                 heartbeat is not None
                 and heartbeat.died
@@ -1627,12 +1654,8 @@ class AFMLitho(Instrument):
             ):
                 raise heartbeat.last_error
             if time.monotonic() >= deadline:
-                raise TimeoutError(
-                    f"{self.name}: {verb} still {busy_state!r} after {timeout:g}s"
-                )
+                raise TimeoutError(f"{self.name}: {verb} not finished after {timeout:g}s")
             time.sleep(poll)
-            state = self.get_state()
-        return state
 
     @staticmethod
     def _as_control_revoked(
@@ -1700,7 +1723,8 @@ class AFMLitho(Instrument):
             with self.heartbeat_context() as hb:
                 time.sleep(min(float(start_result.get("est_s") or 0.0), PRE_POLL_SLEEP_CAP))
                 self._poll_until_state_leaves(
-                    busy_state, poll=poll, timeout=timeout, verb=verb, heartbeat=hb
+                    busy_state, run_id=start_result.get("run_id"), poll=poll,
+                    timeout=timeout, verb=verb, heartbeat=hb,
                 )
                 if settle is not None:
                     return settle()

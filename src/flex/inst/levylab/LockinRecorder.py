@@ -77,9 +77,22 @@ class LockinRecorder(Instrument):
 
     # -------------- Sweeps ---------------->
 
-    def startSweep(self, sweep_config: dict) -> int:
-        """Start a sweep, in the format of Lockin.setSweep, and return its number."""
-        return self._send_command('startSweep', sweep_config)['result']
+    def startSweep(self, sweep_config: Optional[dict] = None) -> int:
+        """Start a sweep, in the format of Lockin.setSweep, and return its number.
+        Without a sweep_config: the sweep set in the window, like its 'Start sweep' button."""
+        return self._send_command('startSweep', sweep_config or {})['result']
+
+    def stopSweep(self) -> None:
+        """Stop the running sweep. What was swept is saved; waitForSweep() returns its file."""
+        self._send_command('stopSweep')
+
+    def setSweepConfig(self, sweep_config: dict) -> None:
+        """Set the sweep in the window, in the format of Lockin.setSweep, without starting it."""
+        self._send_command('setSweepConfig', sweep_config)
+
+    def getSweepConfig(self) -> dict:
+        """The sweep set in the window, in the format of Lockin.setSweep."""
+        return self._send_command('getSweepConfig')['result']
 
     def isSweeping(self) -> bool:
         return self.getState()['sweep']['running']
@@ -95,13 +108,27 @@ class LockinRecorder(Instrument):
             raise RuntimeError(f"the sweep failed: {sweep['error']}")
         return sweep['path']
 
-    def sweep(self, channel: int, start: float, end: float, sweep_time: float, wait: float = 1) -> str:
-        """Ramp one output from start to end (V) in sweep_time (s). Returns the path of the file."""
-        self.startSweep({'sweepTime': sweep_time,
-                         'initialWaitTime': wait,
-                         'returnToStart': False,
-                         'sweepChannels': [{'Enable?': True, 'Channel': channel, 'Start': start, 'End': end,
-                                            'Pattern': 'Ramp /', 'Table': []}]})
+    def sweep(self, channel: Union[int, list, None] = None, start: Optional[float] = None,
+              end: Optional[float] = None, sweep_time: Optional[float] = None, wait: Optional[float] = None) -> str:
+        """Sweep, wait for the end, and return the path of the file.
+
+            sweep()                                      # as set in the window
+            sweep(1, -0.1, 0.1, sweep_time=30)           # one output, in V and s
+            sweep([{'Channel': 1, 'Start': -0.1, 'End': 0.1},
+                   {'Channel': 2, 'Start': 0, 'End': 1, 'Pattern': 'Ramp /\\\\'}], sweep_time=30)
+
+        wait is the time at the start values before the ramp, 1 s unless given."""
+        config = {}
+        if channel is not None:
+            if sweep_time is None:
+                raise ValueError("give the sweep_time")
+            config['sweepChannels'] = (channel if isinstance(channel, list)
+                                       else [{'Channel': channel, 'Start': start, 'End': end}])
+        if sweep_time is not None:
+            config['sweepTime'] = sweep_time
+        if wait is not None:
+            config['initialWaitTime'] = wait
+        self.startSweep(config)
         return self.waitForSweep()
 
     # -------------- Instruments and parameters ---------------->

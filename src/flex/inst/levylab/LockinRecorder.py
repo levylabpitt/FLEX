@@ -108,18 +108,20 @@ class LockinRecorder(Instrument):
             raise RuntimeError(f"the sweep failed: {sweep['error']}")
         return sweep['path']
 
-    def sweep(self, channel: Union[int, list, None] = None, start: Optional[float] = None,
+    def sweep(self, channel: Union[int, list, dict, None] = None, start: Optional[float] = None,
               end: Optional[float] = None, sweep_time: Optional[float] = None, wait: Optional[float] = None) -> str:
         """Sweep, wait for the end, and return the path of the file.
 
             sweep()                                      # as set in the window
+            sweep(sweep_config)                          # in the format of Lockin.setSweep
             sweep(1, -0.1, 0.1, sweep_time=30)           # one output, in V and s
             sweep([{'Channel': 1, 'Start': -0.1, 'End': 0.1},
                    {'Channel': 2, 'Start': 0, 'End': 1, 'Pattern': 'Ramp /\\\\'}], sweep_time=30)
 
-        wait is the time at the start values before the ramp, 1 s unless given."""
-        config = {}
-        if channel is not None:
+        wait is the time at the start values before the ramp, 1 s unless given. sweep_time and wait
+        replace those of a sweep_config."""
+        config = dict(channel) if isinstance(channel, dict) else {}
+        if channel is not None and not config:
             if sweep_time is None:
                 raise ValueError("give the sweep_time")
             config['sweepChannels'] = (channel if isinstance(channel, list)

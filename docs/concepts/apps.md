@@ -85,6 +85,7 @@ address = "tcp://localhost:29520"
 | [PiezoScanner](https://github.com/levylabpitt/FLEX/tree/v2/apps/flex-piezoscanner) | `piezoscanner` | 29520 / 29521 |
 | [d-scan](https://github.com/levylabpitt/FLEX/tree/v2/apps/flex-dscan) | `dscan` | 29522 / 29523 |
 | [Pulse shaper](https://github.com/levylabpitt/FLEX/tree/v2/apps/flex-pulse-shaper) | `pulse-shaper` | 29524 / 29525 |
+| [Lock-in Recorder](https://github.com/levylabpitt/FLEX/tree/v2/apps/flex-lockin-recorder) | `lockin-recorder` | 29530 / 29531 |
 
 Every operation and parameter of the app's instrument appears in FLEX, so runs,
 the dashboard and AI agents use the same setup the window shows.
@@ -98,7 +99,8 @@ the dashboard and AI agents use the same setup the window shows.
   engine directly, for the full-rate scope.)
 - **Starting and stopping.** An app started after FLEX connects by itself; the
   dashboard's Setup, Apps tab shows which apps run. Quitting an app takes its
-  instrument out of FLEX until it runs again. `--headless` serves without a
+  instrument out of FLEX until it runs again, except the Lock-in Recorder: its
+  window can close while it records or a run holds it. `--headless` serves without a
   window, `--sim` serves a simulation.
 
 ### Installing an app

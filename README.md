@@ -110,8 +110,9 @@ per experiment) and `flex-mcp` (AI agents, below).
 
 Setups with their own program live in `apps/`. Each app owns its hardware and
 serves it to FLEX: [PiezoScanner](apps/flex-piezoscanner/README.md),
-[the d-scan](apps/flex-dscan/README.md) and
-[the pulse shaper](apps/flex-pulse-shaper/README.md); see
+[the d-scan](apps/flex-dscan/README.md),
+[the pulse shaper](apps/flex-pulse-shaper/README.md) and
+[the Lock-in Recorder](apps/flex-lockin-recorder/README.md); see
 [Apps and composite instruments](docs/concepts/apps.md). Optional dependencies are extras of `flex-core`: `[visa]`,
 `[serial]`, `[postgres]`, `[tdms]`, `[app]`.
 

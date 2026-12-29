@@ -1,0 +1,28 @@
+[project]
+name = "flex-lockin-recorder"
+version = "0.8.0"
+description = "Records the LevyLab Multichannel Lock-in's live stream: lock-in vs time, and sweeps"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Pubudu Wijesinghe" }]
+requires-python = ">=3.11"
+dependencies = [
+    "flex-core[gui,tdms]",
+    "flex-drivers",
+    "numpy>=1.26",
+]
+
+# the desktop app, without a console window
+[project.gui-scripts]
+flex-lockin-recorder = "flex_lockin_recorder.__main__:main"
+
+# how FLEX finds the app
+[project.entry-points."flex.apps"]
+lockin-recorder = "flex_lockin_recorder:APP"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/flex_lockin_recorder"]

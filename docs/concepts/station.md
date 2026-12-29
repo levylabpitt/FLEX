@@ -172,7 +172,7 @@ delivers them to a callback.
 | Event | Published when |
 |---|---|
 | `parameter.update` | A parameter was read or written |
-| `instrument.call` | A write operation was called; includes its arguments and any error |
+| `instrument.call` | A write operation was called; includes its arguments, any error and the client |
 | `instrument.safe` | An instrument was put in its safe state; includes any error |
 
 ### Background logging

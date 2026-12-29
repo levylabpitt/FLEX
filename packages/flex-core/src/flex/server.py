@@ -509,7 +509,8 @@ class StationServer:
             raise
         finally:  # the record of what was done to the hardware, and by which call
             self._publish("instrument.call", instrument=name, method=operation, args=args,
-                          kwargs=kwargs, error=error, ts=time.time())
+                          kwargs=kwargs, error=error, client=str(params.get("client", "")),
+                          ts=time.time())
 
     def _schedule(self, name: str, params: list[str], interval: float) -> None:
         q = self._workers[name][1]

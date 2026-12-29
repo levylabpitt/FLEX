@@ -16,6 +16,7 @@ members = [
     "flex-drivers",
     "flex-dscan",
     "flex-exp",
+    "flex-lockin-recorder",
     "flex-mcp",
     "flex-nextcloud",
     "flex-piezoscanner",
@@ -597,6 +598,24 @@ requires-dist = [
 ]
 
 [[package]]
+name = "flex-lockin-recorder"
+version = "0.8.0"
+source = { editable = "apps/flex-lockin-recorder" }
+dependencies = [
+    { name = "flex-core", extra = ["gui", "tdms"] },
+    { name = "flex-drivers" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "flex-core", extras = ["gui", "tdms"], editable = "packages/flex-core" },
+    { name = "flex-drivers", editable = "packages/flex-drivers" },
+    { name = "numpy", specifier = ">=1.26" },
+]
+
+[[package]]
 name = "flex-mcp"
 version = "2.0.0b1"
 source = { editable = "packages/flex-mcp" }
@@ -678,6 +697,7 @@ dependencies = [
     { name = "flex-core", extra = ["all"] },
     { name = "flex-drivers" },
     { name = "flex-dscan" },
+    { name = "flex-lockin-recorder" },
     { name = "flex-mcp" },
     { name = "flex-nextcloud" },
     { name = "flex-piezoscanner" },
@@ -704,6 +724,7 @@ requires-dist = [
     { name = "flex-core", extras = ["all"], editable = "packages/flex-core" },
     { name = "flex-drivers", editable = "packages/flex-drivers" },
     { name = "flex-dscan", editable = "apps/flex-dscan" },
+    { name = "flex-lockin-recorder", editable = "apps/flex-lockin-recorder" },
     { name = "flex-mcp", editable = "packages/flex-mcp" },
     { name = "flex-nextcloud", editable = "packages/flex-nextcloud" },
     { name = "flex-piezoscanner", editable = "apps/flex-piezoscanner" },

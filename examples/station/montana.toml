@@ -1,5 +1,5 @@
 # The Montana station: lock-in, Krohn-Hite filter, transport server, and the
-# three apps' instruments (PiezoScanner, d-scan, pulse shaper).
+# apps' instruments (PiezoScanner, d-scan, pulse shaper, Lock-in Recorder).
 #
 # Copy to %LOCALAPPDATA%\flex\config.toml on the Montana PC (or paste it into
 # the dashboard: Setup > flex.toml). The LabVIEW instruments can be tried without
@@ -24,7 +24,7 @@ address = "tcp://localhost:29160"
 driver = "levylab.transport_server"
 address = "tcp://localhost:15260"
 
-# -- The three apps: each owns its hardware and serves it on its own port ------------
+# -- The apps: each owns its hardware and serves it on its own port ------------------
 # Start the app (its desktop shortcut, or `--headless` for no window); FLEX connects
 # to it, and to an app started later by itself. The windows keep working while FLEX
 # uses them; during a run their controls wait for the run.
@@ -41,7 +41,12 @@ address = "tcp://localhost:29522"
 driver = "flex.remote"
 address = "tcp://localhost:29524"
 
+[instruments.recorder]        # Lock-in Recorder: lock-in vs time and sweeps, to TDMS
+driver = "flex.remote"
+address = "tcp://localhost:29530"
+
 # -- Station rules: fill in for what is connected, then uncomment ---------------
+# The Lock-in Recorder's sweeps keep to the lock-in's set_ao_dc limit too.
 # Limits are checked before a value reaches the instrument; the safe state is
 # applied when a run fails, is aborted, or dies.
 #

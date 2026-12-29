@@ -14,6 +14,7 @@ dependencies = [
     "flex-pulse-shaper",
     "flex-dscan",
     "flex-piezoscanner",
+    "flex-lockin-recorder",
 ]
 
 [dependency-groups]
@@ -49,6 +50,7 @@ flex-mcp = { workspace = true }
 flex-pulse-shaper = { workspace = true }
 flex-dscan = { workspace = true }
 flex-piezoscanner = { workspace = true }
+flex-lockin-recorder = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -72,6 +74,7 @@ known-first-party = [
     "flex_pulse_shaper",
     "flex_dscan",
     "flex_piezoscanner",
+    "flex_lockin_recorder",
 ]
 
 [tool.pytest.ini_options]

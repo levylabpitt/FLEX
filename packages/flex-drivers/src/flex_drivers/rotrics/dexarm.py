@@ -18,13 +18,8 @@ class DexArm(SerialInstrument):
     """
 
     def __init__(self, name: str = "dexarm", port: str = "", *, timeout: float | None = None, **kwargs):
-        """
-        Args:
-            name: Instrument name used in logs, snapshots, and experiments.
-            port: The serial port of the DexArm, e.g. ``"COM3"``.
-            timeout: Read timeout in seconds; ``None`` (default) blocks until
-                the arm responds, as the arm can take arbitrarily long to
-                acknowledge motion commands.
+        """``port`` is the serial port, e.g. ``"COM3"``. ``timeout`` None waits as long as the arm
+        takes, since a motion can take arbitrarily long to be acknowledged.
         """
         super().__init__(name, port, baudrate=115200, timeout=timeout, **kwargs)
         self.add_parameter(
@@ -34,14 +29,8 @@ class DexArm(SerialInstrument):
         )
 
     def _send_cmd(self, data: str, wait: bool = True) -> None:
-        """Send a command to the arm.
-
-        Args:
-            data: The command, including its terminator.
-            wait: Wait for the arm to acknowledge with ``ok``. If True, this
-                blocks until the arm responds. If False, it returns
-                immediately, but the command could be ignored if the arm's
-                buffer is full.
+        """Send ``data`` (with its terminator) and wait for ``ok``. With ``wait=False`` it returns
+        at once, but the arm may ignore the command if its buffer is full.
         """
         self.log.debug("write: %r", data)
         self._serial.write(data.encode())
@@ -71,14 +60,7 @@ class DexArm(SerialInstrument):
     def set_acceleration(
         self, acceleration: int, travel_acceleration: int, retract_acceleration: int = 60
     ) -> None:
-        """Set the preferred starting acceleration for moves of different types.
-
-        Args:
-            acceleration: Printing acceleration. Used for moves that employ
-                the current tool.
-            travel_acceleration: Used for moves that include no extrusion.
-            retract_acceleration: Used for extruder retraction moves.
-        """
+        """Set the acceleration of printing moves, travel moves (no extrusion) and retractions."""
         cmd = (
             "M204"
             + "P"
@@ -135,18 +117,9 @@ class DexArm(SerialInstrument):
         mode: str = "G1",
         wait: bool = True,
     ) -> None:
-        """Move to a cartesian position.
-
-        Adds a linear move to the queue, performed after all previous moves
-        complete.
-
-        Position is in millimeters by default (inches after G20); the center
-        of the y axis is 300 mm.
-
-        Args:
-            mode: ``"G1"`` (default) or ``"G0"`` for fast mode.
-            feedrate: Sets the feedrate for all subsequent moves.
-            wait: Block until the arm acknowledges the move.
+        """Queue a straight move to a position in mm (inches after G20); the centre of the y axis
+        is 300 mm. ``mode`` is ``"G1"`` or the fast ``"G0"``; ``feedrate`` also applies to later
+        moves; ``wait`` blocks until the arm acknowledges.
         """
         cmd = mode + "F" + str(feedrate)
         if x is not None:

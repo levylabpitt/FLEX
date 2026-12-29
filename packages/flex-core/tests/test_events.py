@@ -30,16 +30,3 @@ def test_unknown_event_rejected():
         bus.subscribe("experiment.explode", print)
     with pytest.raises(ValueError, match="Unknown event"):
         bus.emit("experiment.explode")
-
-
-def test_unsubscribe():
-    bus = EventBus()
-    seen = []
-
-    def hook(event, **kw):
-        seen.append(event)
-
-    bus.subscribe("note.added", hook)
-    bus.unsubscribe("note.added", hook)
-    bus.emit("note.added")
-    assert seen == []

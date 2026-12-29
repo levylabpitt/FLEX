@@ -33,11 +33,6 @@ class EventBus:
         self._check(event)
         self._subscribers.setdefault(event, []).append((name or getattr(fn, "__name__", "hook"), fn))
 
-    def unsubscribe(self, event: str, fn: Callable[..., None]) -> None:
-        self._check(event)
-        subs = self._subscribers.get(event, [])
-        self._subscribers[event] = [(n, f) for n, f in subs if f is not fn]
-
     def emit(self, event: str, **payload) -> None:
         """Call every subscriber of ``event``; errors are logged, never raised."""
         self._check(event)

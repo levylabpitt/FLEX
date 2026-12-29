@@ -8,37 +8,6 @@ the lab:
 - a motorized stage on **VISA**;
 - an amplifier on a **serial** port.
 
-## Why drivers look the way they do
-
-A driver is the only code that knows an instrument's language. Everything
-else is generic: it asks the driver what it offers and works with that.
-
-```
- script · notebook · dashboard · AI agent       knows no instrument
-        │  "call stage.move_to(5)"
-        ▼
- station server  (flex serve)                   access, queues, limits, lease
-        │
-        ▼
- YOUR DRIVER                                     the only instrument-specific code
-   parameters + operations + limits + safe()     "move_to(5)" -> "MOVE 5.0"
-        │
-        ▼
- protocol base class                             the connection
-   ZMQInstrument · VISAInstrument · SerialInstrument
-        │
-        ▼
- the instrument  (LabVIEW app / GPIB / COM port)
-```
-
-Two consequences:
-
-- **Write the driver once.** Every client reaches the instrument through the
-  station. A fix lands in one place.
-- **The driver describes itself.** Its parameters are what the dashboard
-  shows; its operations, with their docstrings and limits, are what scripts
-  and agents can call. There is no separate interface file.
-
 Each driver below starts from the template:
 
 ```
@@ -186,21 +155,6 @@ baudrate = 9600
 gain = 1
 ```
 
-Start FLEX and the three drivers become one station:
-
-```
- script · notebook · dashboard · AI agent       clients, on any PC
-          │
-          ▼
- ┌─ flex serve ──────────────────────────────────────────────┐
- │  one worker per instrument                                  │
- │  hall: HallProbe      stage: Stage        amp: Amplifier    │
- └───────┬──────────────────────┬────────────────────┬────────┘
-         │ ZMQ                  │ VISA               │ COM4
-         ▼                      ▼                    ▼
-   LabVIEW Hall app        motorized stage        amplifier
-```
-
 With no further code:
 
 ```python
@@ -218,15 +172,4 @@ amplifier at gain 1.
 Try the station before the hardware is connected by adding `simulate = true`
 to each entry: every driver from the template has a simulation.
 
-## What keeps a driver compatible with all this
-
-- **Public methods are operations.** Give each a docstring. Names starting
-  with `_` stay private.
-- **Return plain values.** Numbers, strings, lists, dicts and numpy arrays
-  cross the wire as JSON.
-- **Connect in `__init__`, release in `close()`.** `close()` may be called
-  twice.
-- **Raise, don't print.** An exception becomes an error the caller sees. A
-  printed message is lost in a background process.
-- **Run `check_driver_class` in the driver's tests.** It checks all of the
-  above. See [Write a driver](write-a-driver.md#5-test).
+The [checklist](write-a-driver.md#checklist) lists what a driver needs for all this to work.

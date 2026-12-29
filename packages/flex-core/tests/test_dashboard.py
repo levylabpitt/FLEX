@@ -1,5 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
+from ports import free_block
 
 from flex.dashboard.app import create_app
 from flex.instrument import SimulatedInstrument
@@ -17,30 +18,6 @@ def _free_ports(n):
             s.bind(("127.0.0.1", 0))
             ports.append(s.getsockname()[1])
     return ports
-
-
-def _free_block() -> int:
-    """A station port whose events port (+1), runner port (+10) and its events port (+11)
-    are all free: the four a host binds."""
-    import socket
-
-    while True:
-        held = []
-        try:
-            first = socket.socket()
-            first.bind(("127.0.0.1", 0))
-            held.append(first)
-            port = first.getsockname()[1]
-            for offset in (1, 10, 11):
-                s = socket.socket()
-                held.append(s)
-                s.bind(("127.0.0.1", port + offset))
-            return port
-        except OSError:
-            continue
-        finally:
-            for s in held:
-                s.close()
 
 
 @pytest.fixture
@@ -307,7 +284,7 @@ def test_make_safe_reaches_the_station(served_station):
 def test_start_and_stop_act_on_the_host_the_dashboard_lives_in(tmp_path, monkeypatch):
     from flex.host import Host
 
-    server = _free_block()
+    server = free_block()
     runner = server + 10
     config = tmp_path / "flex.toml"
     config.write_text(
@@ -399,7 +376,7 @@ def test_a_waiting_run_is_approved_or_rejected_from_the_dashboard(tmp_path, monk
     from flex.host import Host
     from flex.runner import RunClient
 
-    server = _free_block()
+    server = free_block()
     config = tmp_path / "flex.toml"
     config.write_text(
         "[data]\n" + f'root = "{tmp_path.as_posix()}"\n' + f"[server]\nport = {server}\n"

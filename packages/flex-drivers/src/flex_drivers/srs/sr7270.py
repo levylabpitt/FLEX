@@ -31,13 +31,8 @@ class SR7270(VISAInstrument):
         backend: str = "",
         **kwargs,
     ):
-        """
-        Args:
-            name: Instrument name used in logs, snapshots, and experiments.
-            serial: SR7270 USB serial number (string), e.g. ``"10105267"``.
-            timeout: Seconds to wait for responses (default 10 s for large
-                curve-buffer transfers).
-            backend: Optional VISA library spec (e.g. ``"@py"``).
+        """``serial`` is the USB serial number, e.g. ``"10105267"``. ``backend``: a VISA library,
+        e.g. ``"@py"``. The long timeout is for large curve-buffer transfers.
         """
         resource = self._USB_RESOURCE.format(serial=serial)
         super().__init__(name, resource, timeout=timeout, backend=backend, **kwargs)
@@ -207,20 +202,11 @@ class SR7270(VISAInstrument):
         self.query(f"LEN {buffer_size}")
 
     def configure_curve_quantity(self, cbd_value: int) -> None:
-        """Configure what quantities to store in the curve buffer.
+        """Choose what the curve buffer stores, as a sum of: 1 X, 2 Y, 4 magnitude, 8 phase,
+        16 sensitivity, 32 ADC1, 64 ADC2, 128 ADC3.
 
-        NOTE: For floating point readout (``DC.`` command), bit 4
-        (Sensitivity=16) MUST be included when storing X, Y, Magnitude,
-        or Noise.
-
-        Args:
-            cbd_value: Bit mask - combine with bitwise OR:
-                1=X, 2=Y, 4=Mag, 8=Phase, 16=Sensitivity,
-                32=ADC1, 64=ADC2, 128=ADC3
-
-        Examples:
-            17 (1+16): X + Sensitivity (floating point)
-            19 (1+2+16): X + Y + Sensitivity (floating point)
+        Reading X, Y, magnitude or noise as floating point (``DC.``) needs 16 as well: 19 is
+        X and Y.
         """
         self.query(f"CBD {cbd_value}")
 
@@ -260,14 +246,7 @@ class SR7270(VISAInstrument):
         return self.get_acquisition_status()[3]
 
     def read_curve_buffer(self, bit_number: int) -> list[float]:
-        """Read data from the curve buffer.
-
-        Args:
-            bit_number: Bit position from CBD (0=X, 1=Y, 2=Mag, 3=Phase, etc.)
-
-        Returns:
-            list of float values
-        """
+        """Read one quantity of the curve buffer: 0 X, 1 Y, 2 magnitude, 3 phase, ..."""
         resp = self.query(f"DC. {bit_number}")[0]
         if not resp:
             return []
@@ -289,20 +268,8 @@ class SR7270(VISAInstrument):
     def acquire_continuous(
         self, duration_s: float, sample_rate_hz: float, channel: str = "X"
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Perform continuous data acquisition and return time-series data.
-
-        Args:
-            duration_s: Acquisition duration in seconds.
-            sample_rate_hz: Sample rate in Hz (max 1000 Hz).
-            channel: Channel to acquire ('X', 'Y', 'Mag', or 'Phase').
-
-        Returns:
-            tuple: ``(timestamps, values)`` as numpy arrays.
-                timestamps: Time array in seconds.
-                values: Measured values in Volts (or degrees for Phase).
-
-        Example:
-            times, x_vals = sr.acquire_continuous(duration_s=10.0, sample_rate_hz=100)
+        """Record ``channel`` (``X``, ``Y``, ``Mag`` or ``Phase``) for ``duration_s`` seconds at up
+        to 1000 Hz. Returns ``(timestamps, values)`` as arrays, in s and V (degrees for phase).
         """
         num_points = int(duration_s * sample_rate_hz)
         interval_us = int(1e6 / sample_rate_hz)  # convert Hz to microseconds

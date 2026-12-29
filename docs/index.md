@@ -11,25 +11,8 @@ setup for new users.
 irm https://raw.githubusercontent.com/levylabpitt/FLEX/v2/install.ps1 | iex
 ```
 
-```python
-from flex import Experiment, Scan, sweep, SimulatedInstrument
-import numpy as np
-
-with Experiment("jane") as exp:
-    sim = exp.add(SimulatedInstrument, "demo")
-    gate = sim.add_sim_parameter("gate", unit="V")
-    x = sim.add_sim_parameter("x", initial=0.5, unit="V")
-
-    Scan(sweep(gate, np.linspace(0, 1, 101), delay=0.01)) \
-        .measure(sim.parameters["x"]) \
-        .on_abort(lambda: gate(0)) \
-        .run(exp, name="gate sweep")
-```
-
-That's a complete, autonomous, safely-abortable experiment: data lands in an
-HDF5 file, metadata in SQLite, and a per-experiment log file — all under your
-user data directory, no configuration needed. Swap `SimulatedInstrument` for
-a real one to run it on hardware.
+The [Quickstart](quickstart.md) runs a first experiment without hardware or
+configuration.
 
 ## Where to go
 

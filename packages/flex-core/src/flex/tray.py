@@ -1,19 +1,11 @@
-"""The FLEX app: this PC's station, runner and dashboard behind a tray icon,
-with the dashboard in a window of its own.
+"""The FLEX app: ``flex serve`` behind a tray icon, with the dashboard in its own window.
 
-It is ``flex serve`` without a console. Everything runs in this one process,
-so "Quit FLEX" stops the station too (a run in progress is aborted first,
-with its cleanup). Closing the window only hides it; the station keeps
-running and the tray icon brings the window back.
+Everything runs in this one process, so "Quit FLEX" stops the station too (a run in
+progress is aborted first, with its cleanup). Closing the window only hides it.
 
-Starting the app a second time never starts a second station. If the first
-one has a window, that window comes to the front. If FLEX is running without
-one (``flex serve``), the second start opens a window onto it and nothing
-else; closing that window leaves the station running.
-
-The window is a system web view showing the same page a browser would
-(pywebview; on Windows it uses WebView2). Without pywebview installed, the
-tray icon opens the dashboard in the browser instead.
+Starting it again never starts a second station: it brings the first one's window to the
+front, or opens a window onto a ``flex serve`` that has none. Without pywebview the
+dashboard opens in the browser instead.
 """
 
 from __future__ import annotations

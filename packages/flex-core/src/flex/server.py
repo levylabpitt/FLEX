@@ -1,47 +1,21 @@
 """Host a Station over ZMQ: JSON-RPC requests plus a PUB event stream.
 
-The server is the one process that holds this PC's instruments. It speaks the
-LevyLab Instrument-Framework dialect (``ACK`` / ``IDN`` / ``HELP``), so any IF
-client, :class:`flex.protocols.ZMQInstrument` included, can talk to it.
+The server is the one process that holds this PC's instruments. It speaks the LevyLab
+Instrument-Framework dialect, so any IF client can talk to it.
 
-Station methods
-    ``describe``, ``snapshot``, ``safe``, ``leaseAcquire``, ``leaseRelease``,
-    ``release`` / ``acquire`` (an instrument, for another program to use)
-Instrument methods
-    ``get`` / ``set`` (parameters) and ``call`` (the driver's operations)
+1. **Access.** Without ``[server] token`` it listens on this PC only. With one it listens
+   on the network, and every request except ``ACK`` must carry the token.
+2. **One command at a time per instrument.** Each has a worker thread and a queue.
+3. **Limits.** Clients can call the operations a driver declares, within its limits and
+   the station's, never its raw transport.
+4. **Lease.** While a run holds the station, writes from anyone else are refused. A lease
+   that ends badly puts every instrument in its safe state. ``safe`` is never refused.
+5. **Composites own their parts.** Parts can be read by anyone but changed only through
+   the composite, and they share its worker.
 
-Five rules hold for every request, whoever sends it:
-
-1. **Access.** Without ``[server] token`` the server listens on this PC only.
-   With one it listens on the network and every request except ``ACK`` must
-   carry the token.
-2. **One command at a time per instrument.** Each instrument has a worker
-   thread; different instruments run concurrently, commands to one queue.
-3. **Limits.** Values pass the driver's and the station's limits before they
-   reach the hardware (see :mod:`flex.instrument.rules`); a client can only
-   call the operations the driver declares, never its raw transport.
-4. **Lease.** While a run holds the station (see :mod:`flex.runner`), writes
-   from anyone else are refused; reads stay open. A lease that ends badly
-   (the run failed, was aborted, or stopped renewing) puts every instrument
-   in its safe state. ``safe`` itself is never refused: it is the stop button.
-5. **Composites own their parts.** An instrument that is part of a composite
-   (``uses`` in flex.toml) can be read by anyone but only changed through the
-   composite. A composite and its parts share one worker, so the composite's
-   multi-step operations are never interleaved with other commands to them.
-
-Released instruments: ``release`` closes an instrument (and its parts) on its
-worker, so that another program on this PC can open the hardware; requests to
-it are refused until ``acquire`` connects it again from flex.toml. Both are
-refused while a run holds the lease, like any write.
-
-Events are published as ``[event, json]`` with a sequence number:
-``parameter.update``, ``instrument.call`` (every write made through ``call``),
-``instrument.safe``, ``instrument.released`` and ``instrument.acquired``.
-
-The server also keeps a list of the clients it has heard from recently: the
-PC each request came from, the label the client gave itself, and when it was
-last heard. ``describe`` returns it. ZMQ does not tell a server when a client
-goes away, so this is "recently active", not "connected".
+``release`` closes an instrument so another program can open the hardware; ``acquire``
+connects it again from flex.toml. Events are published as ``[event, json]`` with a
+sequence number. See docs/concepts/station.md.
 """
 
 from __future__ import annotations

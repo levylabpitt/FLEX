@@ -139,18 +139,6 @@ with CESession() as exp:
     exp.add(SR7270, "lockin2", serial="12345")
 ```
 
-## Testing drivers without LabVIEW
-
-`flex.protocols.testing.FakeIFServer` is an in-process fake IF app:
-
-```python
-from flex.protocols.testing import FakeIFServer
-
-with FakeIFServer({"getResults": {"X": [1.0]}}) as server:
-    li = Lockin("li", server.address)
-    assert li.get_results() == {"X": [1.0]}
-```
-
 ## The historical database
 
 v2 writes to its own `flex_`-prefixed PostgreSQL tables (`flex_experiments`,

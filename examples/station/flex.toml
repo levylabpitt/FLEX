@@ -1,5 +1,5 @@
 # This PC's station for the lock-in + PPMS experiment: both LabVIEW apps
-# running (simulated mode is fine). Used by "Start FLEX Station.bat"; data
+# running (simulated mode is fine). Used by "Start FLEX.vbs"; data
 # lands in the usual FLEX data folder.
 
 [lab]

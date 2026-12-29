@@ -233,5 +233,8 @@ If the app implements the standard temperature or magnet commands, mix in
 - Anything that reaches the sample has limits.
 - Operations that change nothing are marked `@read` or named `get_...`.
 - `safe()` leaves the instrument harmless.
+- Operations return plain values: numbers, strings, lists, dicts, numpy arrays.
+- `close()` releases the connection and may be called twice.
+- Errors are raised, not printed: a printed message is lost in a background process.
 - `simulated()` returns a working stand-in.
 - `check_driver_class` passes, and each operation has a test.

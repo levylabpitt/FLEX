@@ -1,39 +1,16 @@
 """The one FLEX process per PC: station, runner and dashboard started and stopped together."""
 
-import socket
-
 import pytest
+from ports import free_block
 
 from flex.client import connect
 from flex.host import Host
 from flex.runner import RunClient
 
 
-def _free_port() -> int:
-    """A station port whose events port (+1), runner port (+10) and its events port (+11)
-    are all free: the four a host binds."""
-    while True:
-        held = []
-        try:
-            first = socket.socket()
-            first.bind(("127.0.0.1", 0))
-            held.append(first)
-            port = first.getsockname()[1]
-            for offset in (1, 10, 11):
-                s = socket.socket()
-                held.append(s)
-                s.bind(("127.0.0.1", port + offset))
-            return port
-        except OSError:
-            continue
-        finally:
-            for s in held:
-                s.close()
-
-
 @pytest.fixture
 def config(tmp_path):
-    server = _free_port()
+    server = free_block()
     runner = server + 10
     path = tmp_path / "flex.toml"
     path.write_text(
@@ -88,7 +65,7 @@ def test_a_station_that_cannot_start_is_reported_not_raised(tmp_path):
     status = host.status()
     assert status["station"] is False and "No [instruments.*]" in status["error"]
     path.write_text(path.read_text(encoding="utf-8")
-                    + f"[server]\nport = {_free_port()}\n[runner]\nenabled = false\n"
+                    + f"[server]\nport = {free_block()}\n[runner]\nenabled = false\n"
                       "[instruments.bench]\nsimulate = true\n", encoding="utf-8")
     try:
         assert host.start()  # fixed, and started without leaving the process

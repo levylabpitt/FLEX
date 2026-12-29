@@ -19,7 +19,7 @@ cleanup, and what to avoid. The MCP server hands the same text to any agent
 that asks through its `guide` tool, so an agent without skill support gets it
 too, followed by the guide of each installed app (the pulse shaper's explains
 how to turn "filter out everything below 700 nm" into its operations; see
-[Apps](apps.md#a-guide-for-ai-agents)).
+[Apps](apps.md#how-flex-finds-an-app)).
 
 ## ELVIS
 

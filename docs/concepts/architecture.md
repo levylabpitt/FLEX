@@ -104,91 +104,35 @@ Every module in `flex-core` belongs to exactly one layer.
 | | `flex.events`, `flex.log` | Event bus and logging |
 | Compatibility | `flex.inst`, `flex.exp` | FLEX v1 import paths (see [Migrating from v1](../migration-v1-to-v2.md)) |
 
-## Layer 1: devices
+## What each layer does
 
-A driver is a Python class that inherits its connection from a protocol base
-(`VISAInstrument`, `ZMQInstrument`, `TCPInstrument`, `SerialInstrument`) and
-adds the instrument's operations as ordinary methods. Scalar quantities that
-are read or set can also be declared as *parameters*, which carry a name and
-a unit and can be swept and recorded directly.
-
-A driver also states two things about its operations:
-
-- which of them only read (`@read`, or a name that starts with `get`, `read`,
-  `is_`, `has_`, `idn`, `help`). Everything else is treated as a write.
-- which values are allowed (`@limits(volts=(-10, 10))`, or `vals=` on a
-  parameter).
-
-These declarations live on the driver because that is where the knowledge
-is. They are checked inside the instrument object, so they hold however the
-method is reached. Details are in [Instruments & drivers](instruments.md).
-
-An instrument can also be *composite*: built from other instruments of the
-station rather than from a connection, such as a pulse shaper made of an SLM
-and a spectrometer. And every driver can offer a simulation of itself, which
-`simulate = true` in `flex.toml` puts in its place. Both are described in
+**Devices.** A driver inherits its connection from a protocol base and adds the
+instrument's operations as methods, and its scalar quantities as parameters. It
+also declares which operations only read and which values are allowed. Those
+declarations are checked inside the instrument object, so they hold however a
+method is reached. A *composite* instrument is built from others instead of a
+connection. See [Instruments & drivers](instruments.md) and
 [Apps and composite instruments](apps.md).
 
-## Layer 2: the station
+**The station.** The instruments of a PC's `flex.toml`, held by one server
+process that decides who may command them: access, one command at a time per
+instrument, limits, the lease of the run in progress, and the safe state when a
+run ends badly. The **runner**, in the same process, executes submitted scripts
+one at a time in subprocesses, so a run outlives the notebook that started it.
+Scripts reach both through `flex.open_station()`. See [The station](station.md).
 
-A *station* is the set of instruments listed in a PC's `flex.toml`, as live
-objects. `flex serve` hosts the station as a server. That is the one process
-that holds the connections, and five rules apply to every request it
-receives:
+**Experiments.** An `Experiment` is a session, a `Measurement` is one data file
+plus one record, and `Scan` drives sweep axes and records a row at every point.
+`MetadataStore`, `DataWriter` and `StorageBackend` keep this independent of
+where data goes. A failing database or upload is logged and does not stop a
+measurement; the data file on disk is the authoritative record. See
+[Experiments & data](experiments.md).
 
-1. **Access.** By default it listens on this PC only. With `[server] token`
-   set it listens on the network and requires the token.
-2. **One command at a time per instrument.** Instruments run in parallel;
-   commands to the same instrument queue.
-3. **Limits.** The driver's limits and the station's own
-   (`[instruments.<name>.limits]`) are checked before anything is sent.
-   Clients can call the driver's operations, never its raw transport.
-4. **Lease.** While a run is in progress it holds a lease on the station.
-   Writes from anyone else are refused; reads are not.
-5. **Ownership.** The parts of a composite instrument can be read by anyone
-   but changed only through the composite, and they share its queue.
-
-The **runner** is part of the same process. It accepts a script that defines
-`run(station, **params)`, executes it in a subprocess, and keeps its source,
-parameters, log and result. A run outlives the notebook or terminal that
-submitted it. If a run fails, is aborted, or its process dies, the station
-puts every instrument in its **safe state**, which is declared per instrument
-in the driver or in `flex.toml`.
-
-Scripts and notebooks get the station with `flex.open_station()`. If the
-server is running they are connected to it; if not, the instruments are built
-in the calling process. The object returned is used the same way in both
-cases. Details are in [The station](station.md).
-
-## Layer 3: experiments
-
-An `Experiment` is a session: it records who started it, on which station,
-with which instruments, and it owns the log file. A `Measurement` is one data
-file plus one record. `Scan` drives one or more sweep axes and records a row
-at every point, with cleanup that runs if the scan is interrupted.
-
-Three interfaces keep this layer independent of where data goes:
-
-- `MetadataStore`: SQLite by default, PostgreSQL for a lab database.
-- `DataWriter`: HDF5 by default, TDMS for LabVIEW tooling.
-- `StorageBackend`: local files by default, Nextcloud as an option.
-
-A failure of the metadata store or of an upload is logged and does not stop
-a measurement. The data file on disk is the authoritative record. Details
-are in [Experiments & data](experiments.md).
-
-## Layer 4: interfaces
-
-The `flex` command, the desktop app, the dashboard and the MCP server contain
-no logic of their own. Each is a client of the layers below: the dashboard's Station tab is a
-`RemoteStation`, its Runs tab is a `RunClient`, and `flex experiments` reads
-the metadata store. Anything they can do, a script can do with the same
-calls. Details are in [Dashboard & CLI](dashboard.md).
-
-The MCP server (`flex-mcp`) is the interface for AI agents. It offers less
-than the others on purpose: an agent can read the station and submit runs,
-which wait for a person's approval, and nothing else. Details are in
-[AI agents](agents.md).
+**Interfaces.** The `flex` command, the desktop app, the dashboard and the MCP
+server are clients of the layers below; anything they do, a script can do with
+the same calls. The MCP server offers less on purpose: an AI agent can read the
+station and submit runs, which wait for a person's approval. See
+[Dashboard & CLI](dashboard.md) and [AI agents](agents.md).
 
 ## Shared services
 
@@ -303,8 +247,8 @@ with each new setup.
   their operations, so it does not dry-run a real script.
 - The token is a shared secret sent in clear over the lab network. It keeps
   out accidents and bystanders, not an attacker who can read the traffic.
-- Drivers do not define a safe state themselves. It is set per station in
-  `flex.toml`, because what is safe depends on what is connected.
+- A driver's own `safe()` can only cover what is right in every setup. What
+  depends on the connections has to be set per station in `flex.toml`.
 - This version has been tested against simulated instruments and fake
   Instrument-Framework servers. The [hardware checklist](../hardware-checklist.md)
   has to be completed on a real station before it replaces v1.

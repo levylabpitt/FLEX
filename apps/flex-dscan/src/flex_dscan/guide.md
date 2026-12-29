@@ -1,6 +1,6 @@
 # The d-scan
 
-The station's d-scan (driver `sphere.dscan`, usually named `dscan`) measures
+The station's d-scan (usually named `dscan`) measures
 and compresses ultrashort pulses. It has a compressor, a pair of glass wedges
 on a stage (`position_mm`, in mm of stage travel when `state()["unit"]` is
 "stage", in mm of glass when it is "insertion"), an SHG spectrometer and, if

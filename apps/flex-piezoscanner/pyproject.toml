@@ -18,11 +18,7 @@ dependencies = [
 [project.gui-scripts]
 flex-piezoscanner = "flex_piezoscanner.__main__:main"
 
-# what FLEX finds once this package is installed: the instrument for flex.toml ...
-[project.entry-points."flex.drivers"]
-piezoscanner = "flex_piezoscanner.instrument:PiezoScanner"
-
-# ... and the app, for FLEX's tray menu and the dashboard's Apps tab
+# how FLEX finds the app
 [project.entry-points."flex.apps"]
 piezoscanner = "flex_piezoscanner:APP"
 

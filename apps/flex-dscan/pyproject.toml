@@ -18,7 +18,7 @@ dependencies = [
 [project.gui-scripts]
 flex-dscan = "flex_dscan.gui.app:main"
 
-# what FLEX finds once this package is installed (the driver itself is flex-drivers' sphere.dscan)
+# how FLEX finds the app
 [project.entry-points."flex.apps"]
 dscan = "flex_dscan:APP"
 

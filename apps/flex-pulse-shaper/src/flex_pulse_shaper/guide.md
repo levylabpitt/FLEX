@@ -1,6 +1,6 @@
 # The pulse shaper
 
-The station's pulse shaper (driver `pulse_shaper`, usually named `shaper`) is a
+The station's pulse shaper (usually named `shaper`) is a
 4f shaper: a grating spreads the pulse's spectrum across a dual-mask SLM of 640
 stripes, each stripe acting on a narrow band of wavelengths, and a
 spectrometer measures the result. It can change the spectral **intensity**

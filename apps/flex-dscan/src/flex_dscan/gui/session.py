@@ -1,11 +1,8 @@
 """The window's link to its d-scan: one worker thread, the latest state, and signals.
 
-The session holds a d-scan instrument, the app's own or a FLEX station's (the
-window cannot tell them apart), and a :class:`~flex.gui.worker.Worker` that
-makes every call to it. Between jobs the worker keeps the window current: the
-device state twice a second, live spectra while nothing else runs, and a
-running scan or retrieval, wherever it was started (here, or by a run on the
-station). When one finishes, its result is fetched and handed to the tabs.
+A :class:`~flex.gui.worker.Worker` makes every call to the d-scan. Between jobs it keeps
+the window current: the device state twice a second, live spectra while nothing else
+runs, and a running scan or retrieval, whether the window or a FLEX run started it.
 """
 
 from __future__ import annotations
@@ -17,6 +14,7 @@ from typing import Any
 import numpy as np
 from PySide6.QtCore import QObject, Signal
 
+from flex.appkit import AppServer
 from flex.gui.worker import Worker
 
 log = logging.getLogger("flex_dscan")
@@ -40,15 +38,11 @@ class Session(QObject):
     scan_result = Signal(object)  # dict with arrays, or None
     retrieval_result = Signal(object)
 
-    def __init__(self, dscan: Any, *, sim: bool, station: Any = None, server: Any = None):
-        """``station``: the client the d-scan is reached through. ``server``: this app's own
-        server (:class:`flex.appkit.AppServer`) when the app owns the device and serves it to
-        FLEX; ``station`` is then a client of that server."""
+    def __init__(self, server: AppServer, *, sim: bool):
         super().__init__()
-        self.dscan, self.sim, self.station, self.server = dscan, sim, station, server
-        through_flex = station is not None and server is None
-        self.station_name = station.name if through_flex else None
-        self.station_address = station.address if through_flex else ""
+        self.server, self.sim = server, sim
+        self.link = server.connect("d-scan window")
+        self.dscan = self.link.dscan
         self.state: dict[str, Any] = {}
         self.live = True
         self.last_scan: dict[str, Any] | None = None
@@ -131,15 +125,5 @@ class Session(QObject):
 
     def shutdown(self) -> None:
         self.worker.stop()
-        try:
-            if self.station is not None:
-                self.station.close()
-            if self.server is not None:  # ours: stop serving, then close the device
-                device = self.server.station.instruments.get("dscan")
-                self.server.close()
-                if device is not None:
-                    device.close()
-            elif self.station is None:
-                self.dscan.close()
-        except Exception as e:
-            log.warning("closing: %s", e)
+        self.link.close()
+        self.server.close()

@@ -1,14 +1,9 @@
-"""Procedures with the d-scan: several operations in a row, for run scripts, the app and AI agents.
+"""Procedures with the d-scan (``station.dscan``), for run scripts, the app and AI agents.
 
-Each takes the d-scan instrument, either a station's (``station.dscan`` in a run)
-or a local :class:`~flex_drivers.sphere.dscan.DScan`, and uses only its operations.
-Signals from other instruments come in as a function, so the same procedure works
-with a lock-in, a photodiode or anything else the station has::
+Signals from other instruments come in as a function, so the same procedure works with a
+lock-in, a photodiode or anything else the station has::
 
-    from flex_dscan.procedures import optimize_insertion
-
-    def run(station, channel=1):
-        return optimize_insertion(station.dscan, read=lambda: station.lockin.get_lockin_result(channel, "Mean"))
+    optimize_insertion(station.dscan, read=lambda: station.lockin.get_lockin_result(1, "Mean"))
 """
 
 from __future__ import annotations

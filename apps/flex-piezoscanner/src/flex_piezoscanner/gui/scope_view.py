@@ -1,18 +1,9 @@
-"""AO/AI oscilloscope reading the engine's ring buffer.
+"""AO/AI oscilloscope reading the engine's ring buffer: rolling, edge-triggered (with
+averaging), or the latest line against stage position. Inputs plot on the left axis,
+commanded outputs (delay-aligned) on the right.
 
-* **Rolling** -- the latest window, scrolling.
-* **Triggered** -- edge trigger on any channel (e.g. ``X cmd`` rising through the
-  scan centre gives a stable per-line view), with N-sweep averaging.
-* **Line profile** -- the latest pixel-binned line (live-line mode, or every line of
-  a running scan) against stage position.
-
-Inputs plot on the left axis, commanded outputs (delay-aligned to the inputs)
-on the right. The readout shows mean and σ of the first visible input over the
-window -- the number to maximise when aligning a reflection signal.
-
-The **Outputs** strip (toggle) sets every output while watching, and drives a
-slew-checked signal generator (sine / triangle / square about the current
-value) on any output.
+The **Outputs** strip sets every output while watching, and drives a slew-checked signal
+generator on any of them.
 """
 
 from __future__ import annotations
@@ -21,7 +12,14 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QToolButton, QVBoxLayout,
+    QComboBox,
+    QDoubleSpinBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSpinBox,
+    QToolButton,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -171,7 +169,7 @@ class ScopeView(QWidget):
         lay.addWidget(self.plot, 1)
 
         self.curves: list[pg.PlotDataItem] = []
-        for i, n in enumerate(names):
+        for i in range(len(names)):
             color = (theme.INPUT_COLORS[i % 4] if i < n_inputs
                      else theme.OUTPUT_COLORS[(i - n_inputs) % 3])
             c = pg.PlotDataItem(pen=pg.mkPen(color, width=1.2))
@@ -309,7 +307,7 @@ class ScopeView(QWidget):
             self.trig_level.setValue(float(s.get("trig_level", 5.0)))
             self.trig_edge.setCurrentText(s.get("trig_edge", "Rising"))
             self.avg.setValue(int(s.get("avg", 1)))
-            for b, on in zip(self.chips, s.get("channels", [])):
+            for b, on in zip(self.chips, s.get("channels", []), strict=False):
                 b.setChecked(bool(on))
             self.btn_outputs.setChecked(bool(s.get("outputs", False)))
             if s.get("gen_axis") in [a.upper() for a in self.axes]:
@@ -340,7 +338,7 @@ class ScopeView(QWidget):
 
     def _channels_changed(self) -> None:
         mode = self.mode.currentText()
-        for i, (b, c) in enumerate(zip(self.chips, self.curves)):
+        for i, (b, c) in enumerate(zip(self.chips, self.curves, strict=False)):
             c.setVisible(b.isChecked() and not (mode == "Line profile" and i >= self.n_inputs))
 
     def _reset_avg(self, *_) -> None:

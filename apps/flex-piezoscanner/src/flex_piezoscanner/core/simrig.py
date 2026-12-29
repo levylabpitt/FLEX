@@ -10,7 +10,7 @@ to real time by default so the GUI behaves exactly as on hardware.
 from __future__ import annotations
 
 import time
-from typing import Sequence
+from collections.abc import Sequence
 
 import numpy as np
 
@@ -47,7 +47,7 @@ def sample_reflectivity(x: np.ndarray, y: np.ndarray) -> np.ndarray:
 
 
 class SimRun(Run):
-    def __init__(self, rig: "SimRig", program: Program, ao_map: dict[str, str],
+    def __init__(self, rig: SimRig, program: Program, ao_map: dict[str, str],
                  inputs: Sequence[InputConfig], continuous: bool):
         self.rig = rig
         self.program = program

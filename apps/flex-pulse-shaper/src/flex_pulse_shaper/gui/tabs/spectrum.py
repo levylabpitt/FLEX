@@ -24,8 +24,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from flex.gui import theme
+
 from ...analysis import C_NM_FS, spectrum_stats
-from .. import theme
 from ..system import System, session_dir
 from ..widgets import (
     PEN,

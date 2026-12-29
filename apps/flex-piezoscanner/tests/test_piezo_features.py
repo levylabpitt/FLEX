@@ -7,7 +7,13 @@ from flex_piezoscanner.core.analysis import fit_plane, level_image, locate
 from flex_piezoscanner.core.config import AppConfig, from_dict, to_dict
 from flex_piezoscanner.core.engine import Engine, LineEvent, SweepEvent
 from flex_piezoscanner.core.plans import (
-    ScanSpec, SweepSpec, WaveSpec, build_line, build_raster, build_wave, check_scan,
+    ScanSpec,
+    SweepSpec,
+    WaveSpec,
+    build_line,
+    build_raster,
+    build_wave,
+    check_scan,
 )
 from flex_piezoscanner.core.settings import PresetStore, ScanSettings
 from flex_piezoscanner.core.simrig import MECH_LAG, SimRig

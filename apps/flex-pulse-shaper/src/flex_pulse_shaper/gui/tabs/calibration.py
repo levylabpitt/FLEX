@@ -23,10 +23,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from flex.gui import theme
+
 from ... import paths
 from ...dualmask import N_PIXELS, PixelMap, StripeCalibration
 from ...routines.calibration import phase_calibration, polarizer_check, stripe_map, verify
-from .. import theme
 from ..system import System, session_dir
 from ..widgets import (
     PEN,

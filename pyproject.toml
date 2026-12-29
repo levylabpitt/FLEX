@@ -13,6 +13,7 @@ dependencies = [
     "flex-mcp",
     "flex-pulse-shaper",
     "flex-dscan",
+    "flex-piezoscanner",
 ]
 
 [dependency-groups]
@@ -47,6 +48,7 @@ flex-asana = { workspace = true }
 flex-mcp = { workspace = true }
 flex-pulse-shaper = { workspace = true }
 flex-dscan = { workspace = true }
+flex-piezoscanner = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -69,6 +71,7 @@ known-first-party = [
     "flex_mcp",
     "flex_pulse_shaper",
     "flex_dscan",
+    "flex_piezoscanner",
 ]
 
 [tool.pytest.ini_options]

@@ -8,9 +8,6 @@ for steep stripe-to-stripe phase steps, and spectrometer blur + noise.
 The "true" mask retardances are the factory curves scaled by s(lambda) (slightly
 different from pure 1/lambda, like the real device), so a calibration run against the
 simulator has something non-trivial to recover.
-
-Interfaces mirror :class:`~flex_pulse_shaper.spectrometer.ASEQSpectrometer` and
-:class:`~flex_pulse_shaper.slm.JenoptikSLM` (the methods the GUI and routines use).
 """
 
 from __future__ import annotations
@@ -131,10 +128,6 @@ class SimSpectrometer:
     def num_scans(self, v: int) -> None:
         self._num_scans = int(v)
 
-    def get_acquisition_parameters(self) -> dict:
-        return {"num_of_scans": self._num_scans, "num_of_blank_scans": 0, "scan_mode": 3,
-                "exposure_time_10us": round(self._exposure_ms * 100)}
-
     def get_raw_frame(self) -> np.ndarray:
         time.sleep(0.02 + self._exposure_ms * 1e-3 * self._num_scans)
         frame = DARK_LEVEL + self.world.rng.normal(0, 25, FRAME_WORDS)
@@ -171,9 +164,6 @@ class SimSLM:
                 self.world.levels[m] = np.zeros(N_PIXELS)
                 self.world.high[m] = False
 
-    def exit_modulator(self) -> None:
-        pass
-
     def version(self) -> dict:
         return {"major": 2, "minor": 60, "date": "2021-09-23", "text": "SLM-S640d USB (simulated)"}
 
@@ -193,19 +183,6 @@ class SimSLM:
 
     def is_high_voltage(self, display: str) -> bool:
         return self.world.high[display.upper()]
-
-    def adc(self) -> int:
-        return 0
-
-    def direct(self, display: str, value: int) -> None:
-        if not 0 <= value <= MAX_LEVEL:
-            raise ValueError(f"level must be in 0..{MAX_LEVEL}")
-        with self.world.lock:
-            self.world.levels[display.upper()][:] = value
-
-    def direct_stripe(self, display: str, stripe: int, value: int) -> None:
-        with self.world.lock:
-            self.world.levels[display.upper()][int(stripe)] = value
 
     def direct_pattern(self, display: str, values) -> None:
         v = np.asarray(values, dtype=float)

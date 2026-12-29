@@ -248,11 +248,7 @@ dependencies = [
 [project.gui-scripts]
 $package = "$module.gui:main"
 
-# what FLEX finds once this package is installed: the instrument for flex.toml ...
-[project.entry-points."flex.drivers"]
-$short = "$module.instrument:$cls"
-
-# ... and the app, for FLEX's tray menu, `flex apps` and `flex shortcuts --app $slug`
+# how FLEX finds the app
 [project.entry-points."flex.apps"]
 $slug = "$module:APP"
 
@@ -264,19 +260,17 @@ build-backend = "hatchling.build"
 packages = ["src/$module"]
 ''')
 
-_APP_INIT = Template('''"""$title: a FLEX app.
+_APP_INIT = Template('''"""$title: a FLEX app. It opens its hardware and serves the instrument to FLEX on :data:`PORT`."""
 
-The instrument is :class:`$module.instrument.$cls`. The desktop app
-(``$package``, or ``python -m $module``) talks to it, locally or through a
-FLEX station; see :mod:`$module.gui`.
-"""
+PORT = 29540  # pick one no other app uses; events go to the next one
 
 #: How FLEX lists and starts this app (the ``flex.apps`` entry point).
 APP = {
     "title": "$title",
     "description": "$title control",
-    "module": "$module",  # started as `pythonw -m $module`
-    "guide": "guide.md",  # for AI agents: how to use the instrument (served by flex-mcp)
+    "module": "$module",
+    "guide": "guide.md",  # for AI agents
+    "port": PORT,
 }
 ''')
 
@@ -289,62 +283,40 @@ main()
 
 _APP_INSTRUMENT = Template('''"""$title as a FLEX instrument.
 
-In a station's flex.toml, built from the station's own instrument::
-
-    [instruments.device]
-    driver = "..."                      # the hardware's driver
-
-    [instruments.$short]
-    driver = "$short"
-    uses = { device = "device" }
-
-or with no hardware at all::
-
-    [instruments.$short]
-    driver = "$short"
-    simulate = true
-
-Every operation takes and returns plain data (numbers, lists, dicts), so it
-works the same on the object itself and through a station. The app's window
-only ever calls these operations; that is what lets it run on either.
+Every operation takes and returns plain data (numbers, lists, dicts), so it works the
+same on the object and through a station.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from flex.instrument import Instrument, Numbers, limits, local, read
+from flex.instrument import Instrument, Numbers, limits, read
 
 #: The largest output the instrument will ever send (V).
 OUTPUT_MAX = 5.0
 
 
 class $cls(Instrument):
-    """$title: an instrument built from its hardware part.
+    """$title.
 
-    The part (``device``) needs ``set_output(volts)``, ``read_signal()`` and
-    ``close()``. Replace these with what your hardware offers.
+    ``device`` is the hardware: ``set_output(volts)``, ``read_signal()`` and ``close()``.
+    Replace these with what yours offers. None: not connected.
     """
-
-    #: The parts it is built from. None: any object with the methods above.
-    uses = {"device": None}
 
     def __init__(self, name: str = "$short", *, device: Any = None, **kwargs: Any):
         super().__init__(name, **kwargs)
-        self.use(device=device)
+        self.device = device
         self._output = 0.0
-        self._own_parts = False  # True for parts this object opened itself
         self.add_parameter("output", getter=lambda: self._output, setter=self.set_output,
                            unit="V", vals=Numbers(-OUTPUT_MAX, OUTPUT_MAX), doc="Output voltage")
 
     @classmethod
     def simulated(cls, name: str = "$short", **options: Any) -> $cls:
-        """$title with a simulated part, for ``simulate = true``, the app's ``--sim`` and tests."""
+        """$title with a simulated device, for ``--sim`` and tests."""
         from $module.sim import SimDevice
 
-        instrument = cls(name, device=SimDevice(), **options)
-        instrument._own_parts = True
-        return instrument
+        return cls(name, device=SimDevice(), **options)
 
     @read
     @limits(avg=(1, 1000))
@@ -362,27 +334,17 @@ class $cls(Instrument):
 
     def safe(self) -> None:
         """Output to zero: what the station applies when a run fails or is aborted."""
-        if "device" in self.components:
+        if self.device is not None:
             self.set_output(0.0)
 
-    @local
-    def attach(self, device: Any = None) -> None:
-        """Use ``device`` from now on (None: disconnect). For the app when it opens the
-        hardware itself; a station builds the instrument with its parts instead."""
-        self.use(device=device)
-        self._own_parts = device is not None
-        self._output = 0.0
-
     def close(self) -> None:
-        if self._own_parts:  # a station closes the parts it built
-            for part in self.components.values():
-                part.close()
+        if self.device is not None:
+            self.device.close()
 
     def _device(self) -> Any:
-        device = self.components.get("device")
-        if device is None:
-            raise RuntimeError("no hardware connected: connect it in the app, or start with --sim")
-        return device
+        if self.device is None:
+            raise RuntimeError("no hardware connected: start with --sim for a simulation")
+        return self.device
 ''')
 
 _APP_SIM = Template('''"""A stand-in for $title's hardware: no device needed."""
@@ -411,15 +373,9 @@ class SimDevice:
 
 _APP_GUI = Template('''"""The $title window.
 
-It is given an instrument object and only ever calls its operations. The
-object is either the instrument itself (the app opened the hardware, or a
-simulation) or the FLEX station's, when FLEX runs this instrument: both have
-the same operations, so the window does not need to know which. Through a
-station, the station's rules apply: while a run controls it, changes from
-here are refused and shown in the status line.
-
-Calls are made from the window's thread, which is fine for short operations.
-Run anything that takes more than a moment in a worker thread.
+The app opens the hardware, serves the instrument to FLEX, and the window works through
+that server, so its commands queue with FLEX's and are refused while a run holds it.
+Calls are made from the window's thread; run anything longer than a moment in a worker.
 """
 
 from __future__ import annotations
@@ -441,31 +397,34 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from flex.appkit import open_instrument
+from flex.appkit import AppRunning, AppServer
+from flex.gui.widgets import FlexBadge
+from $module import PORT
 from $module.instrument import OUTPUT_MAX, $cls
 
 TITLE = "$title"
-CLIENT = "$title app"  # how this app is listed among a station's clients
 
 
 def connect_hardware() -> Any:
-    """Open the hardware and return it (an object with the methods ``$cls``'s
-    part needs), or None. Write this for your device; until then the app starts
-    without hardware and says so."""
+    """Open the hardware and return it (see ``$cls``), or None. Write this for your device."""
     return None
 
 
-class Window(QMainWindow):
-    def __init__(self, instrument: Any, *, station_name: str | None = None,
-                 simulated: bool = False, note: str = ""):
-        super().__init__()
-        self.instrument = instrument
-        self.setWindowTitle(TITLE + (f" · FLEX station {station_name}" if station_name else ""))
+def serve(sim: bool, port: int | None = PORT) -> AppServer:
+    """The instrument, opened and served to FLEX."""
+    instrument = $cls.simulated() if sim else $cls(device=connect_hardware())
+    return AppServer(TITLE, {"$short": instrument}, port)
 
-        self.badge = QLabel(f" FLEX · {station_name} " if station_name else " SIMULATED ")
-        self.badge.setStyleSheet("color: white; font-weight: 600; padding: 2px 6px; border-radius: 3px;"
-                                 f"background: {'#4f9dff' if station_name else '#a26bff'};")
-        self.badge.setVisible(bool(station_name) or simulated)
+
+class Window(QMainWindow):
+    def __init__(self, server: AppServer):
+        super().__init__()
+        self.server = server
+        self.link = server.connect(f"{TITLE} window")
+        self.instrument = self.link.$short
+        self.setWindowTitle(TITLE)
+
+        self.badge = FlexBadge(server)
         self.signal = QLabel("Signal: –")
         self.output = QLabel("Output: –")
 
@@ -477,7 +436,7 @@ class Window(QMainWindow):
         self.set_button.clicked.connect(self.set_output)
         self.safe_button = QPushButton("Make safe")
         self.safe_button.clicked.connect(self.make_safe)
-        self.status = QLabel(note)
+        self.status = QLabel()
         self.status.setWordWrap(True)
 
         controls = QHBoxLayout()
@@ -500,7 +459,7 @@ class Window(QMainWindow):
     def refresh(self) -> None:
         try:
             reading = self.instrument.measure()
-        except Exception as e:  # no hardware, the station gone: say so, keep running
+        except Exception as e:  # no hardware: say so, keep running
             self.signal.setText(f"Signal: {e}")
             return
         self.signal.setText(f"Signal: {reading['signal']:.4g}")
@@ -516,7 +475,7 @@ class Window(QMainWindow):
     def _do(self, action, done: str) -> None:
         try:
             action()
-        except Exception as e:  # a limit, a run holding the station, no hardware
+        except Exception as e:  # a limit, a run holding the instrument, no hardware
             self.status.setStyleSheet("color: #d9534f;")
             self.status.setText(f"Refused: {e}")
             return
@@ -524,42 +483,31 @@ class Window(QMainWindow):
         self.status.setText(done)
         self.refresh()
 
+    def closeEvent(self, event) -> None:
+        self.timer.stop()
+        self.link.close()
+        self.server.close()
+        super().closeEvent(event)
+
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=f"{TITLE}: works through FLEX when FLEX runs it, "
-                                                 "otherwise opens the hardware itself")
-    parser.add_argument("--sim", action="store_true", help="a simulation, on its own")
-    parser.add_argument("--standalone", action="store_true",
-                        help="open the hardware directly, never through FLEX")
-    parser.add_argument("--station", default="", help="a FLEX station on another PC, e.g. tcp://pc:29500")
+    parser = argparse.ArgumentParser(description=f"{TITLE}, served to FLEX")
+    parser.add_argument("--sim", action="store_true", help="a simulation, no hardware")
+    parser.add_argument("--headless", action="store_true", help="no window: serve until Ctrl+C")
     args = parser.parse_args(argv)
+    if args.headless:
+        server = serve(args.sim)
+        server.wait()
+        server.close()
+        return
     app = QApplication.instance() or QApplication(sys.argv)
-
-    station, note = None, ""
-    if args.sim:
-        instrument = $cls.simulated()
-    else:
-        def local() -> $cls:
-            return $cls(device=connect_hardware())
-
-        try:
-            instrument, station = open_instrument($cls, local, address=args.station, client=CLIENT,
-                                                  standalone=args.standalone)
-        except (LookupError, RuntimeError, TimeoutError) as e:
-            QMessageBox.critical(None, TITLE, str(e))
-            sys.exit(1)
-        if station is None and not instrument.components:
-            note = "No hardware connected: write connect_hardware() in $module.gui, or start with --sim."
-
-    window = Window(instrument, station_name=station.name if station else None,
-                    simulated=args.sim, note=note)
+    try:
+        window = Window(serve(args.sim))
+    except AppRunning as e:
+        QMessageBox.critical(None, TITLE, str(e))
+        sys.exit(1)
     window.show()
-    code = app.exec()
-    if station is not None:
-        station.close()
-    else:
-        instrument.close()
-    sys.exit(code)
+    sys.exit(app.exec())
 
 
 if __name__ == "__main__":
@@ -572,7 +520,7 @@ _APP_GUIDE = Template('''# $title
 tool) once this app is installed. Write it for a capable reader who has never
 seen the setup. Replace every part below. -->
 
-The station's $title (driver `$short`) is ... Describe in two or three
+The station's $title is ... Describe in two or three
 sentences what it is physically and what it can change.
 
 ## Before acting
@@ -604,10 +552,7 @@ run finished. Name the operation that measures it.
 
 _APP_README = Template('''# $package
 
-$title: a desktop app, and a FLEX instrument. When FLEX runs the
-instrument, the app works through the FLEX station instead of opening the
-hardware itself, so runs, the dashboard and AI agents use the same
-instrument the app shows.
+$title: a desktop app that opens its hardware and serves the instrument to FLEX.
 
 ## Install
 
@@ -624,40 +569,30 @@ flex shortcuts --app $slug
 ## Run
 
 ```
-$package               # through FLEX if FLEX runs it, otherwise on its own
+$package               # the window
 $package --sim         # a simulation, no hardware
-$package --station tcp://pc:29500   # the instrument of a FLEX station on another PC
+$package --headless    # no window
 ```
-
-`--standalone` opens the hardware directly, and refuses while FLEX holds it.
 
 ## In a FLEX station
 
 ```toml
 [instruments.$short]
-driver = "$short"
-simulate = true
-```
-
-With hardware, build it from the station's instrument for the device:
-
-```toml
-[instruments.$short]
-driver = "$short"
-uses = { device = "device" }
+driver = "flex.remote"
+address = "tcp://localhost:29540"
 ```
 
 ## Layout
 
 ```
 src/$module/
-  __init__.py      APP: how FLEX lists and starts the app
+  __init__.py      the port, and how FLEX lists and starts the app
   __main__.py      python -m $module
   instrument.py    the FLEX instrument ($cls)
   sim.py           the simulated hardware
   gui.py           the window; connect_hardware() opens the real device
   guide.md         how AI agents should use the instrument
-tests/             the instrument, a station, and the window, on the simulation
+tests/             the instrument and the window, on the simulation
 ```
 
 ## Tests
@@ -667,7 +602,7 @@ uv run pytest apps/$package
 ```
 ''')
 
-_APP_TEST = Template('''"""$title on its simulation: the instrument, in a station, and the window in both modes."""
+_APP_TEST = Template('''"""$title on its simulation: the instrument, and the window serving it."""
 
 import os
 import time
@@ -675,13 +610,7 @@ import time
 import pytest
 from $module.instrument import $cls
 
-from flex.appkit import open_instrument
-from flex.config import FlexConfig
-from flex.server import StationServer
-from flex.station import Station
 from flex.testing import check_instrument
-
-DRIVER = "$module.instrument:$cls"  # the entry-point name "$short" works once installed
 
 
 @pytest.fixture
@@ -711,31 +640,6 @@ def test_without_hardware_it_says_so():
     bare.make_safe()  # nothing to do, and no error
 
 
-@pytest.fixture
-def served():
-    station = Station.load(FlexConfig.model_validate(
-        {"instruments": {"$short": {"driver": DRIVER, "simulate": True}}}))
-    server = StationServer(station)
-    server.start()
-    yield station, f"tcp://127.0.0.1:{server.port}"
-    server.stop()
-    station.close()
-
-
-def test_through_a_station(served):
-    station, address = served
-    remote, client = open_instrument($cls, lambda: None, address=address)
-    try:
-        remote.set_output(0.5)
-        assert station.instruments["$short"].measure()["output"] == 0.5
-        assert remote.measure()["output"] == 0.5
-    finally:
-        client.close()
-
-
-# -- the window, headless ------------------------------------------------------------
-
-
 @pytest.fixture(scope="module")
 def qt():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -750,39 +654,30 @@ def pump(app, seconds=0.4):
         time.sleep(0.01)
 
 
-def test_the_window_on_the_simulation(qt, instrument):
-    from $module.gui import Window
+def test_the_window(qt):
+    from $module.gui import Window, serve
 
-    window = Window(instrument, simulated=True)
-    window.target.setValue(1.0)
-    window.set_output()
-    pump(qt)
-    assert "1" in window.output.text() and window.status.text().startswith("Output set")
-    window.target.setValue(99.0)
-    window.set_output()
-    assert window.status.text().startswith("Refused")
-    window.close()
-
-
-def test_the_window_through_a_station(qt, served):
-    from $module.gui import Window
-
-    station, address = served
-    remote, client = open_instrument($cls, lambda: None, address=address)
-    window = Window(remote, station_name=client.name)
+    server = serve(sim=True, port=None)
+    window = Window(server)
+    run = server.connect("run 1")  # FLEX, for the app's server
     try:
-        assert window.badge.text().strip().startswith("FLEX")
-        window.target.setValue(0.25)
+        window.target.setValue(1.0)
         window.set_output()
-        assert station.instruments["$short"].measure()["output"] == 0.25
-        client.request("leaseAcquire", holder="run-1", token="t", ttl=30)
+        pump(qt)
+        assert "1" in window.output.text() and window.status.text().startswith("Output set")
+        assert run.$short.measure()["output"] == 1.0
+        window.target.setValue(99.0)
+        window.set_output()
+        assert window.status.text().startswith("Refused")
+
+        run.request("leaseAcquire", holder="run 1", token="t", ttl=30)
         window.target.setValue(0.75)
         window.set_output()
-        assert "in use by run-1" in window.status.text()
-        client.request("leaseRelease", token="t")
+        assert "in use by run 1" in window.status.text()
+        run.request("leaseRelease", token="t")
     finally:
+        run.close()
         window.close()
-        client.close()
 ''')
 
 _APP_FILES = {

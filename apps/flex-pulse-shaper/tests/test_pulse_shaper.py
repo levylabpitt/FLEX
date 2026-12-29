@@ -1,4 +1,4 @@
-"""The pulse shaper as a FLEX instrument, on the simulator: alone, in a station, and as the app sees it."""
+"""The pulse shaper as a FLEX instrument, on the simulator: alone, and through a station."""
 
 import time
 
@@ -37,7 +37,7 @@ def shaper():
 
 
 def test_the_simulated_shaper_is_complete(shaper):
-    assert shaper.sim and set(shaper.components) == {"slm", "spectrometer"}
+    assert shaper.sim and shaper.hw.slm is not None and shaper.hw.spec is not None
     assert shaper.hw.pixelmap is not None and shaper.hw.cal is not None  # the shipped calibration
     wl, counts = np.asarray(shaper.wavelength()), np.asarray(shaper.spectrum(avg=2))
     assert wl.shape == counts.shape and counts.max() > 1000
@@ -51,7 +51,7 @@ def test_operations_are_declared_with_their_limits(shaper):
     assert not ops["reference_hi"]["read"]  # it changes the SLM, even if briefly
     assert not ops["apply_phase"]["read"] and not ops["set_levels"]["read"]
     assert ops["set_mode"]["limits"] == {"mask": {"one_of": ["A", "B"]}}
-    assert {"rig", "components"}.isdisjoint(ops)
+    assert "hw" not in ops
 
 
 def test_levels_are_checked_before_the_slm_is_touched(shaper):
@@ -105,7 +105,7 @@ def test_the_lab_calibration_folder_is_seeded_once_and_then_left_alone():
 # -- in a station ----------------------------------------------------------------------
 
 
-SIM_CONFIG = {"instruments": {"shaper": {"driver": "pulse_shaper", "simulate": True}}}
+SIM_CONFIG = {"instruments": {"shaper": {"driver": "flex_pulse_shaper.instrument:PulseShaper", "simulate": True}}}
 
 
 @pytest.fixture
@@ -120,14 +120,7 @@ def served():
     station.close()
 
 
-def test_found_by_name_and_built_as_a_simulation(served):
-    station, _, remote = served
-    assert station.failed == {} and isinstance(station.shaper, PulseShaper) and station.shaper.sim
-    assert remote.describe()["instruments"]["shaper"]["uses"] == {"slm": None, "spectrometer": None}
-
-
 def test_the_app_works_through_the_station(served):
-    """Rig on the station's shaper: what the desktop app uses when FLEX runs it."""
     station, _, remote = served
     rig = Rig(remote.shaper)
     assert rig.pixelmap is not None and rig.cal is not None
@@ -177,18 +170,6 @@ def test_a_failed_run_leaves_the_slm_off(served):
     while station.shaper.hw.levels_a.any() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not station.shaper.hw.levels_a.any()
-
-
-def test_real_hardware_config_composes_from_the_two_drivers():
-    """The real configuration: the shaper is built from the station's SLM and spectrometer."""
-    from flex_drivers.aseq import ASEQSpectrometer
-    from flex_drivers.jenoptik import JenoptikSLM
-
-    assert PulseShaper.uses == {"slm": PulseShaper.uses["slm"], "spectrometer": PulseShaper.uses["spectrometer"]}
-    for cls in (JenoptikSLM, ASEQSpectrometer):  # the drivers have everything the shaper needs
-        needed = PulseShaper.uses["slm" if cls is JenoptikSLM else "spectrometer"]
-        members = {m for m in dir(needed) if not m.startswith("_")}
-        assert members <= set(dir(cls)), members - set(dir(cls))
 
 
 # -- shaping from a description: what an AI agent is asked to do --------------------------
@@ -270,49 +251,18 @@ def test_an_agent_gets_the_shaper_guide():
     assert "apply_transmission" in text and "apply_and_verify" in text
 
 
-# -- one code path: the same Rig on the instrument itself and on a station's -------------
-
-
-def test_the_rig_works_the_same_on_the_shaper_itself(shaper):
-    from flex_pulse_shaper.rig import Context, Rig
-    from flex_pulse_shaper.routines.shaping import run_shape
-    from flex_pulse_shaper.shapes import ShapeSpec, design
-
-    rig = Rig(shaper)
-    assert rig.has_spectrometer and rig.has_slm and rig.pixelmap is not None and rig.cal is not None
-    d = design(ShapeSpec(band=(760, 860), preset="Gaussian"), rig.pixelmap.wavelength())
-    result = run_shape(rig, Context(on_progress=lambda f, m: None), d, iterations=1, avg=1)
-    assert len(result.rms) == 2 and (rig.levels_a == shaper.hw.levels_a).all()
-
-
-def test_parts_can_be_attached_one_at_a_time_but_not_through_a_station():
-    from flex_pulse_shaper.hardware import connect_slm, connect_spectrometer
-    from flex_pulse_shaper.rig import Rig
-    from flex_pulse_shaper.sim import SimWorld
-
+def test_parts_are_connected_one_at_a_time():
     shaper = PulseShaper("shaper", sim=True)
-    assert "attach" not in shaper.methods()  # for the program holding the object, not for clients
     rig = Rig(shaper)
     assert not rig.has_spectrometer and not rig.has_slm
     with pytest.raises(RuntimeError, match="no spectrometer connected"):
         shaper.spectrum()
-    world = SimWorld()
-    shaper.attach(spectrometer=connect_spectrometer(world))
+    shaper.connect_spectrometer()
     assert rig.refresh()["spectrometer"] and not rig.has_slm and rig.spectrum(1).size > 0
-    shaper.attach(slm=connect_slm(world))
+    shaper.connect_slm()
     rig.set_levels(100, 200)
     assert rig.refresh()["slm"] and (shaper.hw.levels_b == 200).all()
-    shaper.attach(spectrometer=None)
+    shaper.disconnect_spectrometer()
     assert not rig.refresh()["spectrometer"]
     shaper.safe()
-
-
-def test_a_program_on_another_pc_gets_the_calibration_through_the_station(served, monkeypatch):
-    from pathlib import Path
-
-    from flex_pulse_shaper.rig import Rig
-
-    _, _, remote = served
-    monkeypatch.setattr(Path, "is_file", lambda self: False)  # as if the station's files were elsewhere
-    rig = Rig(remote.shaper)
-    assert rig.cal is not None and rig.cal.phi_a.shape[0] == N_PIXELS
+    shaper.close()

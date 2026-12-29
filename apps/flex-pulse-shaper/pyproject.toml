@@ -10,18 +10,13 @@ dependencies = [
     "flex-core[gui]",
     "flex-drivers",
     "numpy>=1.26",
-    "matplotlib>=3.8",
 ]
 
 # the desktop app, without a console window
 [project.gui-scripts]
 flex-pulse-shaper = "flex_pulse_shaper.gui.app:main"
 
-# what FLEX finds once this package is installed: the instrument for flex.toml ...
-[project.entry-points."flex.drivers"]
-pulse_shaper = "flex_pulse_shaper.instrument:PulseShaper"
-
-# ... and the app, for FLEX's tray menu
+# how FLEX finds the app
 [project.entry-points."flex.apps"]
 pulse-shaper = "flex_pulse_shaper:APP"
 

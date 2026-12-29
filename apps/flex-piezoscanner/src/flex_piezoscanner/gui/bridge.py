@@ -5,14 +5,23 @@ bursts so a fast scan can't flood the event loop."""
 from __future__ import annotations
 
 import queue
+from collections.abc import Callable
 from concurrent.futures import Future
-from typing import Callable
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from ..core.engine import (
-    Engine, ErrorEvent, InfoEvent, LineEvent, PositionEvent, ProfileEvent, ProgressEvent,
-    ScanStartEvent, SliceEvent, StateEvent, SweepEvent,
+    Engine,
+    ErrorEvent,
+    InfoEvent,
+    LineEvent,
+    PositionEvent,
+    ProfileEvent,
+    ProgressEvent,
+    ScanStartEvent,
+    SliceEvent,
+    StateEvent,
+    SweepEvent,
 )
 
 FRAME_MS = 30
@@ -33,7 +42,7 @@ class EngineBridge(QObject):
     def __init__(self, engine: Engine, parent=None):
         super().__init__(parent)
         self.engine = engine
-        self._done: "queue.Queue[tuple[Future, Callable | None, Callable | None]]" = queue.Queue()
+        self._done: queue.Queue[tuple[Future, Callable | None, Callable | None]] = queue.Queue()
         self._timer = QTimer(self)
         self._timer.setInterval(FRAME_MS)
         self._timer.timeout.connect(self._drain)

@@ -89,7 +89,7 @@ PRESETS: dict[str, Preset] = {
     "Ramp": Preset([Param("start", "Start (short λ)", 0.0, 0, 1, 0.05),
                     Param("end", "End (long λ)", 1.0, 0, 1, 0.05)],
                    lambda wl, x, nu, p: p["start"] + (p["end"] - p["start"]) * x),
-    "Ramp|gap|Gaussian|gap|ramp": Preset([], _composite, "The demo shape from scripts/amplitude_shape_demo.py."),
+    "Ramp|gap|Gaussian|gap|ramp": Preset([], _composite, "A demo shape with several features."),
     "Formula": Preset([Param("expr", "T =", "0.5 + 0.5*np.cos(2*pi*6*x)")], _formula,
                       "numpy expression of x (0..1 across band), wl (nm), nu (PHz); np and pi available."),
 }
@@ -117,9 +117,6 @@ class PhaseSpec:
             phi = phi + np.broadcast_to(np.asarray(eval(self.formula, {"np": np, "__builtins__": {}},  # noqa: S307
                                                         {"w": dw, "wl": wl, "x": x, "pi": np.pi}), float), dw.shape)
         return phi
-
-    def is_flat(self) -> bool:
-        return not (self.gdd or self.tod or self.fod or self.sine_amp or self.formula.strip())
 
 
 @dataclass

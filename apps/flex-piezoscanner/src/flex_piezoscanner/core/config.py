@@ -18,7 +18,6 @@ import yaml
 from .profiles import DEFAULT_PROFILES, ScannerProfile
 
 AXES: tuple[str, ...] = ("x", "y", "z", "aux")
-SCAN_AXES: tuple[str, ...] = ("x", "y", "z")
 AXIS_LABELS = {"x": "X", "y": "Y", "z": "Z", "aux": "AUX"}
 
 # Native DSA rates for the 4461 timebase; anything else gets coerced.

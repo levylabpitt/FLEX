@@ -3,16 +3,14 @@
 import queue
 
 import pytest
+from test_composite import CONFIG as COMPOSITE
 
-from flex.appkit import flex_status
 from flex.client import connect
 from flex.config import FlexConfig
 from flex.instrument import SimulatedInstrument
 from flex.protocols import ZMQInstrumentError
 from flex.server import StationServer
 from flex.station import Station
-
-from test_composite import CONFIG as COMPOSITE
 
 OPEN: set[str] = set()  # the "hardware" each Device holds, as a second program would see it
 
@@ -152,15 +150,3 @@ def test_only_instruments_from_flex_toml_can_be_released():
     station = Station({"loose": SimulatedInstrument("loose")})
     with pytest.raises(ValueError, match="not in flex.toml"):
         station.release("loose")
-
-
-def test_flex_status_reports_held_released_and_absent(served, monkeypatch):
-    _, server, remote = served
-    address = f"tcp://127.0.0.1:{server.port}"
-    status = flex_status("test_release.Device", address)
-    assert status["state"] == "held" and status["instrument"] == "device"
-    remote.release("device")
-    status = flex_status("test_release.Device", address)
-    assert status["state"] == "released" and status["since"]
-    assert flex_status("some.Other", address)["state"] == "absent"
-    assert flex_status("test_release.Device", "tcp://127.0.0.1:1", timeout=0.3)["state"] == "off"

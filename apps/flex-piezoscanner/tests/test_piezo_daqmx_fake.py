@@ -8,9 +8,9 @@ import types
 import numpy as np
 import pytest
 
-from flex_piezoscanner.core.config import AppConfig
-from flex_piezoscanner.core.plans import build_raster, ScanSpec
 from flex_piezoscanner.core import rig as rigmod
+from flex_piezoscanner.core.config import AppConfig
+from flex_piezoscanner.core.plans import ScanSpec, build_raster
 
 
 class _Chan:

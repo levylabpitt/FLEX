@@ -183,14 +183,6 @@ def plots_and_controls(plots: QWidget, controls: QWidget, controls_width: int = 
     return sp
 
 
-def tab_page(content: QWidget) -> QWidget:
-    w = QWidget()
-    lay = QVBoxLayout(w)
-    lay.setContentsMargins(8, 8, 8, 8)
-    lay.addWidget(content)
-    return w
-
-
 def muted(text: str = "", wrap: bool = True) -> QLabel:
     lab = QLabel(text)
     lab.setProperty("muted", True)
@@ -292,92 +284,6 @@ def badge(text: str, color: str, tooltip: str = "") -> QLabel:
 
 
 class FlexBadge(QLabel):
-    """Who has an app's instrument, kept current: the app works through FLEX, FLEX released
-    the instrument to this window, or FLEX is not involved (hidden).
-
-    It asks the station every few seconds, off the GUI thread (``flex.appkit.flex_status``).
-    ``instrument``: the class path of the app's instrument. ``through_station``: the window
-    uses the station's instrument rather than its own. ``simulated``: the window runs a
-    simulation, so FLEX holding the real one is no conflict. ``changed`` carries every new
-    status.
-    """
-
-    changed = Signal(dict)
-    _polled = Signal(dict)
-
-    def __init__(self, instrument: str, *, through_station: bool, station_name: str | None = None,
-                 simulated: bool = False, address: str = "", interval_ms: int = 3000,
-                 released_tip: str = "", parent: QWidget | None = None):
-        super().__init__(parent)
-        self.instrument, self.through_station, self.simulated = instrument, through_station, simulated
-        self.address, self.released_tip = address, released_tip
-        self.status: dict[str, Any] = {"state": "held" if through_station else "off", "station": station_name,
-                                       "instrument": None}
-        self._asking = False
-        self._polled.connect(self._show)
-        self._show(self.status)
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self.poll)
-        self._timer.start(interval_ms)
-        self.poll()
-
-    def poll(self) -> None:
-        """Ask the station again (at most one question at a time)."""
-        if self._asking:
-            return
-        self._asking = True
-        threading.Thread(target=self._ask, daemon=True, name="flex-badge").start()
-
-    def _ask(self) -> None:
-        from flex.appkit import flex_status
-
-        try:
-            status = flex_status(self.instrument, self.address, client="app badge")
-        finally:
-            self._asking = False
-        try:
-            self._polled.emit(status)
-        except RuntimeError:
-            pass  # the window closed meanwhile
-
-    def _paint(self, text: str, color: str, tip: str) -> None:
-        self.setText(f" {text} ")
-        self.setStyleSheet(f"background:{color}; color:white; font-weight:600; border-radius:3px; padding:1px 4px;")
-        self.setToolTip(tip)
-        self.setVisible(True)
-
-    def _show(self, status: dict) -> None:
-        changed = (status.get("state"), status.get("instrument")) != (self.status.get("state"), self.status.get("instrument"))
-        self.status = status
-        state, name, station = status.get("state"), status.get("instrument") or "it", status.get("station") or "FLEX"
-        if self.through_station:
-            if state == "held":
-                self._paint(f"FLEX · {station}", theme.ACCENT,
-                            "Working through this PC's FLEX station: it holds the hardware.\n"
-                            "While a run controls the station, changes from here are refused.")
-            elif state == "released":
-                self._paint("FLEX released it", theme.WARN,
-                            f"FLEX released {name} for a program to open the hardware itself, so this "
-                            "window's requests are refused.\nClose this window and open it again to use the "
-                            "device directly, or acquire it again in the dashboard (Setup, Apps).")
-            else:
-                self._paint("FLEX not answering", theme.ERROR,
-                            "This window works through FLEX, and the station does not answer.")
-        elif state == "released":
-            self._paint("Released from FLEX", theme.OFF, self.released_tip or (
-                f"FLEX released {name} (station {station}), so this window has the hardware.\n"
-                "Close this window, then acquire it again in the dashboard (Setup, Apps)."))
-        elif state == "held" and not self.simulated:
-            self._paint("FLEX has it too", theme.WARN,
-                        f"FLEX's station {station} also runs {name}. If it is not simulated there, "
-                        "release it in the dashboard (Setup, Apps) before using the hardware here.")
-        else:
-            self.setVisible(False)
-        if changed:
-            self.changed.emit(dict(status))
-
-
-class FlexLinkBadge(QLabel):
     """For an app that owns its hardware and serves it (``flex.appkit.AppServer``): whether
     FLEX's station is connected to it, and whether a FLEX run holds it right now.
 
@@ -406,7 +312,7 @@ class FlexLinkBadge(QLabel):
         self.poll()
 
     def poll(self) -> None:
-        if self._asking or self.server is None:
+        if self._asking:
             return
         self._asking = True
         threading.Thread(target=self._ask, daemon=True, name="flex-link").start()
@@ -424,7 +330,7 @@ class FlexLinkBadge(QLabel):
             pass  # the window closed meanwhile
 
     def _check_lease(self) -> None:
-        holder = (self.server.lease() if self.server is not None else None) or ""
+        holder = self.server.lease() or ""
         if holder != self.holder:
             self.holder = holder
             self._show(self.status)
@@ -439,7 +345,7 @@ class FlexLinkBadge(QLabel):
     def _show(self, status: dict) -> None:
         self.status = status
         state, station = status.get("state"), status.get("station") or "FLEX"
-        name, port = status.get("instrument") or "it", self.server.port if self.server else ""
+        name, port = status.get("instrument") or "it", self.server.port
         if self.holder:
             self._paint("FLEX run · locked", theme.WARN,
                         f"{self.holder} is using this instrument.\n"

@@ -66,10 +66,6 @@ def locate(x: np.ndarray, signal: np.ndarray, mode: str = "peak",
     raise ValueError(f"Unknown mode {mode!r}")
 
 
-def peak_of(axis_values: np.ndarray, signal: np.ndarray) -> float:
-    return locate(axis_values, signal, "peak")
-
-
 def value_at(x: np.ndarray, signal: np.ndarray, pos: float) -> float:
     return float(np.interp(pos, x, smooth(signal)))
 

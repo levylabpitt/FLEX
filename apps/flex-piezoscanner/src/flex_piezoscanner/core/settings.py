@@ -37,7 +37,7 @@ class ScanSettings:
         return {k: list(v) if isinstance(v, tuple) else v for k, v in d.items()}
 
     @classmethod
-    def from_dict(cls, d: dict) -> "ScanSettings":
+    def from_dict(cls, d: dict) -> ScanSettings:
         names = {f.name: f for f in fields(cls)}
         kw = {}
         for k, v in (d or {}).items():
@@ -52,7 +52,7 @@ class ScanSettings:
         return s
 
     @classmethod
-    def from_spec(cls, spec: ScanSpec) -> "ScanSettings":
+    def from_spec(cls, spec: ScanSpec) -> ScanSettings:
         plane = next((p for p, ax in PLANES.items() if ax == (spec.fast, spec.slow)), "XY")
         z = spec.stack_values
         return cls(

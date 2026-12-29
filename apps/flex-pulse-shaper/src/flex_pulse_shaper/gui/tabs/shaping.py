@@ -22,13 +22,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from flex.gui import theme
+
 from ... import paths
 from ...analysis import temporal_intensity
 from ...dualmask import N_PIXELS, shape_to_levels
 from ...rig import bin_per_stripe, stripe_bins
 from ...routines.shaping import run_shape
 from ...shapes import PRESETS, SLOPE_WARN, PhaseSpec, ShapeSpec, design, time_window_fs
-from .. import theme
 from ..system import System, session_dir
 from ..widgets import (
     PEN,
@@ -55,7 +56,6 @@ class ShapingTab(QWidget):
         self._bins_key = None
         self._bins = None
         self.design = None
-        self.last_run = None
         self._param_widgets: dict = {}
         self._conv: list = []
 
@@ -430,7 +430,6 @@ class ShapingTab(QWidget):
         self.result.setText(f"Iteration {payload['iteration']}: rms {payload['rms']:.3f}")
 
     def _done(self, res, spec: ShapeSpec, iterations: int) -> None:
-        self.last_run = res
         pm = self.sys.pixelmap
         swl = pm.wavelength()
         d = self.design

@@ -10,9 +10,8 @@ spectrum at a series of wedge positions; the retrieval turns that trace into
 the pulse: its spectral phase, its shape in time, and its duration against
 the transform limit.
 
-The app owns the device and serves it to FLEX on port 29522, the way the LabVIEW
-apps serve the lock-in, so runs, the dashboard and AI agents use the same device
-the app shows, and the window keeps working while they do.
+The app opens the device and serves it to FLEX on port 29522, so runs, the
+dashboard and AI agents use the same device the window shows.
 
 ## Install
 
@@ -34,23 +33,18 @@ flex shortcuts --app dscan
 Without `dscanpy` the app runs on the simulation (`--sim`) and the driver says
 what to install.
 
-## The app
-
-Double-click **d-scan**, or:
+## Run
 
 ```
-flex-dscan                      # opens the device, serves it to FLEX on port 29522
-flex-dscan --sim                # the simulation, no hardware (served the same way)
-flex-dscan --headless           # no window, for overnight runs: serves until Ctrl+C
-flex-dscan --port 0             # not served to FLEX
+flex-dscan                      # the window
+flex-dscan --sim                # the simulation
+flex-dscan --headless           # no window: serves until Ctrl+C
 flex-dscan --serial DM240913    # a particular device
-flex-dscan --station tcp://pc:29500   # the d-scan of a FLEX station on another PC
 flex-dscan --unit insertion     # positions in mm of glass instead of stage mm
 ```
 
-The window works through the app's own server, so its commands queue with
-FLEX's. While a FLEX run holds the d-scan the badge says so, the window keeps
-showing live data, and its changes are refused with the name of the run.
+While a FLEX run holds the d-scan, the window keeps showing live data and its
+changes are refused with the name of the run.
 
 | Tab | Shows and does |
 |---|---|
@@ -64,25 +58,10 @@ session log go to `<FLEX data root>\dscan\<date>\`.
 
 ## In a FLEX station
 
-With the app running (it connects by itself when started after FLEX):
-
 ```toml
 [instruments.dscan]
 driver = "flex.remote"
 address = "tcp://localhost:29522"
-```
-
-Or, with no window, FLEX opens the device itself (the app then works through
-the station):
-
-```toml
-[instruments.dscan]
-driver = "sphere.dscan"
-serial_number = "DM240913"       # optional: the first device found otherwise
-unit = "stage"                   # the default: mm of stage travel, 0 to 95 on a d-Micro ("insertion": mm of glass)
-# linear = false                 # no linear spectrometer (found out from the device otherwise)
-
-[instruments.dscan.safe]         # the driver's own safe state cancels a scan and closes the shutter
 ```
 
 On a d-Micro the shutter is the stage itself: closing it parks the stage on the
@@ -90,14 +69,6 @@ beam block past 95 mm, and moves and scans are refused until it is opened,
 which brings the stage back. A dark measurement closes and reopens it on its
 own. Sphere recommends positions in stage mm; in mm of glass the d-Micro's
 range and speeds look odd.
-
-With no hardware:
-
-```toml
-[instruments.dscan]
-driver = "sphere.dscan"
-simulate = true
-```
 
 The simulation computes real d-scan traces: a pulse around 800 nm with some
 chirp, and the glass the wedges add over 95 mm of stage travel. Like the
@@ -166,17 +137,3 @@ for you (`flex_dscan.procedures.move`).
 Other procedures: `measure_pulse` (scan and retrieval, returns the duration,
 transform limit, phase fit and maximum SHG position) and `compress` (the same,
 then the wedges go to the maximum SHG).
-
-## Layout
-
-```
-src/flex_dscan/
-  procedures.py    scans against a signal, measure_pulse, compress, wait_for
-  gui/             the app: session (worker thread, state), live, compressor, scan, app
-  paths.py         where it saves
-  guide.md         for AI agents
-tests/             on the simulation: procedures, the station, the app in both modes
-```
-
-The driver and its simulation are FLEX's: `flex_drivers.sphere.dscan`
-and `flex_drivers.sphere.dscan_sim`.

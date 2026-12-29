@@ -1,11 +1,18 @@
 import numpy as np
 import pytest
 
+from flex_piezoscanner.core.analysis import locate
 from flex_piezoscanner.core.binning import bin_mean
 from flex_piezoscanner.core.config import AppConfig, from_dict, to_dict
-from flex_piezoscanner.core.engine import Engine, LineEvent, ProfileEvent, peak_of
+from flex_piezoscanner.core.engine import Engine, LineEvent, ProfileEvent
 from flex_piezoscanner.core.plans import (
-    ScanSpec, SweepSpec, build_line, build_move, build_raster, build_sweep, validate_scan,
+    ScanSpec,
+    SweepSpec,
+    build_line,
+    build_move,
+    build_raster,
+    build_sweep,
+    validate_scan,
 )
 from flex_piezoscanner.core.ringbuffer import RingBuffer
 from flex_piezoscanner.core.simrig import SimRig
@@ -194,7 +201,7 @@ def test_engine_stack(engine):
 def test_engine_sweep_finds_focus(engine):
     axis, data = engine.sweep(SweepSpec("z", 2.0, 8.0, 200, 0.2)).result(30)
     # simulator focal plane: 40 µm at 8 µm/V = 5 V
-    assert peak_of(axis, data[0]) == pytest.approx(5.0, abs=0.1)
+    assert locate(axis, data[0], "peak") == pytest.approx(5.0, abs=0.1)
 
 
 def test_engine_line_mode_and_stop(engine):

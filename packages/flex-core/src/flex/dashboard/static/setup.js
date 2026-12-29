@@ -100,7 +100,6 @@ function setupStation(box) {
         <div class="box"><h2><span class="dot ${a?.station ? (failed.length ? "warn" : "ok") : a?.error ? "bad" : ""}"></span>This PC's station<span class="r">${esc(state)}</span></h2>
           <dl class="kv"><dt>station</dt><dd>${a?.station ? "running" : "stopped"}${a?.instruments?.length ? `: ${esc(a.instruments.join(", "))}` : ""}</dd>
             ${failed.length ? `<dt>not connected</dt><dd class="bad-t">${esc(failed.join(", "))}</dd>` : ""}
-            ${Object.keys(s?.released || {}).length ? `<dt>released</dt><dd><a href="#setup/apps">${esc(Object.keys(s.released).join(", "))}</a></dd>` : ""}
             <dt>runner</dt><dd>${!a?.runner_enabled ? "disabled in flex.toml" : a?.runner ? (a.run ? `running ${esc(runName(a.run))}` : "idle") : "stopped"}</dd>
             ${a?.pending ? `<dt>waiting</dt><dd><a href="#runs">${a.pending} run${a.pending > 1 ? "s" : ""} for approval</a></dd>` : ""}
             ${a?.error ? `<dt>error</dt><dd class="bad-t">${esc(a.error)}</dd>` : ""}</dl>
@@ -113,6 +112,7 @@ function setupStation(box) {
             <button class="btn" onclick="connectStation()">Connect</button>${ST.target ? '<button class="btn" onclick="useLocal()">Back to this PC</button>' : ""}</div>
           <div class="why">Showing <code>${esc(s?.address || "–")}</code>${s?.ok ? ` (${esc(s.station)})` : " (not reachable)"}. Bench, the command line and Make safe act on the station shown.
             Runs and the Logbook are always this PC's.</div></div>
+        ${handOverBox(s)}
       </div>
       <div class="box"><h2>Clients<span class="r">heard from in the last 10 min</span></h2>${simpleTable(["client", "from", "requests", "last"], clients.map(c => `<tr><td>${esc(c.client || "unnamed")}</td><td><code>${esc(c.address || "–")}</code></td>
         <td class="num">${c.requests}</td><td class="num">${ago(c.last)}</td></tr>`), "No clients yet.")}</div>
@@ -123,62 +123,42 @@ function setupStation(box) {
   ST.hooks.reshape = render;
 }
 
-// -- Apps: installed apps, and whether FLEX holds their instrument or has released it to them --
+// -- Apps: the programs installed beside FLEX that own their hardware and serve it (flex.remote) --
 
-// Where an app's instrument is on the station shown: held, released (with since when), absent.
 function appInstrument(app, s) {
   if (!s?.ok) return { state: "off" };
-  // an app that owns its hardware and serves it: flex.toml lists it as flex.remote at its port
   for (const name of app.entries || []) {
     if (s.instruments?.[name]) return { state: "served", name };
     if (s.failed?.[name]) return { state: "unreached", name, error: s.failed[name] };
   }
-  if (app.instrument) {
-    for (const [name, inst] of Object.entries(s.instruments || {}))
-      if (inst.class === app.instrument) return { state: "held", name, partOf: inst.part_of };
-    for (const [top, r] of Object.entries(s.released || {}))
-      for (const [name, cls] of Object.entries(r.classes || {}))
-        if (cls === app.instrument) return { state: "released", name, top, since: r.since };
-  }
-  return { state: app.port ? "unlisted" : app.instrument ? "absent" : "none" };
+  return { state: "unlisted" };
 }
 
 async function setupApps(box) {
   let apps = await api("/api/apps");
   const render = () => {
-    const s = ST.station, local = !!s?.local, lease = s?.ok ? s.lease : null;
+    const s = ST.station;
     const rows = apps.map(a => {
       const i = appInstrument(a, s);
-      const running = a.port ? (a.running ? `<span class="dot ok"></span> running, serving on port ${a.port}`
-        : `<span class="dot"></span> <span class="faint">not running (serves on port ${a.port})</span>`) : "";
+      const running = a.running ? `<span class="dot ok"></span> running, serving on port ${a.port}`
+        : `<span class="dot"></span> <span class="faint">not running (serves on port ${a.port})</span>`;
       const status = {
         off: '<span class="faint">station not reachable</span>',
-        none: '<span class="faint">no instrument declared</span>',
-        absent: '<span class="faint">not in this station\'s flex.toml</span>',
         unlisted: `<span class="faint">not in this station's flex.toml: add</span> <code>[instruments.&lt;name&gt;] driver = "flex.remote", address = "tcp://localhost:${a.port}"</code>`,
         served: a.running ? `<span class="dot ok"></span> FLEX uses it as <code>${esc(i.name)}</code>`
           : `<span class="dot warn"></span> FLEX lists it as <code>${esc(i.name)}</code>; its requests fail until the app runs again`,
         unreached: `<span class="dot warn"></span> listed as <code>${esc(i.name)}</code>, not connected <span class="faint">${a.running ? "" : "(start the app)"}</span>`,
-        held: `<span class="dot ok"></span> held by FLEX as <code>${esc(i.name)}</code>${i.partOf ? ` <span class="faint">(part of ${esc(i.partOf)})</span>` : ""}`,
-        released: `<span class="dot warn"></span> released: <code>${esc(i.name)}</code> <span class="faint">${i.since ? ago(i.since) : ""}${i.top && i.top !== i.name ? `, with ${esc(i.top)}` : ""}</span>`,
       }[i.state];
-      const who = i.top || i.name;
-      let action = "";
-      if (i.state === "unreached" && a.running)
-        action = `<button class="btn small primary" title="${esc(i.error || "")}" onclick="handOver('acquire','${esc(who)}','${esc(a.title)}')">Connect</button>`;
-      else if (i.state === "held" && !i.partOf)
-        action = `<button class="btn small" ${lease ? `disabled title="${esc(lease)} holds the station"` : 'title="Close it in FLEX so the app can open the hardware itself"'} onclick="handOver('release','${esc(who)}','${esc(a.title)}')">Release</button>`;
-      else if (i.state === "released")
-        action = `<button class="btn small primary" ${lease ? `disabled title="${esc(lease)} holds the station"` : 'title="Connect it in FLEX again. Close the app first."'} onclick="handOver('acquire','${esc(who)}','${esc(a.title)}')">Acquire</button>`;
-      const open = local && !a.running ? `<button class="btn small" title="Start the app on this PC" onclick="openApp('${esc(a.name)}','${esc(a.title)}')">Open</button>` : "";
+      const connect = i.state === "unreached" && a.running
+        ? `<button class="btn small primary" title="${esc(i.error || "")}" onclick="handOver('acquire','${esc(i.name)}')">Connect</button>` : "";
+      const open = s?.local && !a.running ? `<button class="btn small" title="Start the app on this PC" onclick="openApp('${esc(a.name)}','${esc(a.title)}')">Open</button>` : "";
       return `<tr><td><b>${esc(a.title)}</b><div class="faint" style="font-size:12px">${esc(a.description)}</div></td>
-        <td>${running}</td><td>${status}</td><td class="num">${action} ${open}</td></tr>`;
+        <td>${running}</td><td>${status}</td><td class="num">${connect} ${open}</td></tr>`;
     });
     box.innerHTML = `<div class="box"><h2>Apps<span class="r">${apps.length} installed beside this FLEX</span></h2>
       ${simpleTable(["app", "running", "its instrument on " + esc(s?.ok ? s.station : "the station"), ""], rows, "No apps installed. An app is a package in <code>apps/</code>, installed with <code>pip install -e</code>.")}
-      <div class="why">Each app owns its hardware and serves it on its own port, like the LabVIEW apps serve the lock-in; FLEX lists it with
-        <code>driver = "flex.remote"</code>. The app's window keeps working while FLEX uses it: while a run holds the station, the window shows what the run does
-        and its controls wait. An app started after FLEX connects by itself; <b>Connect</b> retries. Quitting an app takes its instrument out of FLEX until it runs again.</div></div>`;
+      <div class="why">Each app owns its hardware and serves it on its own port. Its window keeps working while FLEX uses it, and its controls wait while a run holds the station.
+        An app started after FLEX connects by itself; <b>Connect</b> retries.</div></div>`;
   };
   render();
   const refresh = async () => { try { apps = await api("/api/apps"); render(); } catch (e) { /* keep the last list */ } };
@@ -186,13 +166,25 @@ async function setupApps(box) {
   ST.hooks.reshape = refresh;
 }
 
-async function handOver(action, name, title) {
+// Instruments the station opened itself: release one so another program can open the hardware.
+function handOverBox(s) {
+  if (!s?.ok) return "";
+  const why = s.lease ? `disabled title="${esc(s.lease)} holds the station"` : "";
+  const rows = [
+    ...Object.entries(s.instruments || {}).filter(([, i]) => !i.part_of && i.class !== "flex.remote.RemoteApp")
+      .map(([n]) => `<tr><td><code>${esc(n)}</code></td><td>connected</td><td class="num"><button class="btn small" ${why} onclick="handOver('release','${esc(n)}')">Release</button></td></tr>`),
+    ...Object.entries(s.released || {})
+      .map(([n, r]) => `<tr><td><code>${esc(n)}</code></td><td><span class="dot warn"></span> released <span class="faint">${r.since ? ago(r.since) : ""}</span></td><td class="num"><button class="btn small primary" ${why} onclick="handOver('acquire','${esc(n)}')">Acquire</button></td></tr>`)];
+  return `<div class="box"><h2>Instruments<span class="r">release one to use it in another program</span></h2>${simpleTable(["instrument", "state", ""], rows, "None opened by this station.")}</div>`;
+}
+
+async function handOver(action, name) {
   const release = action === "release";
   if (release && !await ask(`Release ${name} from FLEX?`,
-    `FLEX closes ${name} (and its parts) so ${title} can open the hardware. Runs, ELVIS and the Bench cannot use it until you acquire it again.`, "Release")) return;
+    `FLEX closes ${name} (and its parts) so another program can open the hardware. Runs, ELVIS and the Bench cannot use it until you acquire it again.`, "Release")) return;
   try {
     const r = await post(`/api/stations/${action}`, { address: address(), instrument: name });
-    toast(release ? `${name} released` : `${name} connected`, esc(release ? `${title} can open it now.` : (r.names || []).join(", ")));
+    toast(release ? `${name} released` : `${name} connected`, esc((r.names || []).join(", ")));
   } catch (e) { toast(`Could not ${action} ${name}`, esc(e.message), true, 9000); }
   await loadStation();
 }

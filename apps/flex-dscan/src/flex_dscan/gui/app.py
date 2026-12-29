@@ -1,14 +1,7 @@
-"""The d-scan app: main window, status strip, and how it finds its d-scan.
+"""The d-scan app: opens the device, serves it to FLEX, and shows it in a window.
 
-It works on a d-scan instrument (:class:`~flex_drivers.sphere.dscan.DScan`) and
-only through its operations, so the same window runs on:
-
-* its own, opened here and served to FLEX on port 29522 (FLEX lists it as
-  ``driver = "flex.remote"``, ``address = "tcp://localhost:29522"``); the window
-  works through that server too, so its commands queue with FLEX's and wait
-  while a FLEX run holds the d-scan;
-* the station's d-scan, when FLEX opens the device itself (``driver = "sphere.dscan"``);
-* the simulation, with ``--sim`` (served the same way).
+The window works through the app's own server, so its commands queue with FLEX's and
+are refused while a run holds the d-scan.
 """
 
 from __future__ import annotations
@@ -33,20 +26,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from flex.appkit import AppRunning, AppServer
 from flex.gui import theme
-from flex.gui.widgets import FlexBadge, FlexLinkBadge, LogPanel, StatusChip, StatusRow, badge, muted
+from flex.gui.widgets import FlexBadge, LogPanel, StatusChip, StatusRow, badge, muted
 
-from .. import paths
+from .. import PORT, paths
 from .compressor import CompressorTab
 from .live import LiveTab
 from .scan import ScanTab
 from .session import Session
 
 log = logging.getLogger("flex_dscan")
-DRIVER = "flex_drivers.sphere.dscan.DScan"
-CLIENT = "d-scan app"
-#: where the app serves its d-scan to FLEX (events on the next port)
-PORT = 29522
 
 
 def describe(session: Session) -> dict[str, tuple[str, str, str]]:
@@ -81,12 +71,7 @@ class StatusStrip(QWidget):
         lay.setSpacing(2)
         if session.sim:
             lay.addWidget(badge("SIMULATED", theme.SIM))
-        if session.server is not None:  # ours, served to FLEX
-            self.flex = FlexLinkBadge(session.server)
-        else:  # working through FLEX, or FLEX released the d-scan to this window
-            self.flex = FlexBadge(DRIVER, through_station=session.station_name is not None,
-                                  station_name=session.station_name, simulated=session.sim,
-                                  address=session.station_address)
+        self.flex = FlexBadge(session.server)
         lay.addWidget(self.flex)
         self.chips = {k: StatusChip(n) for k, n in (("device", "d-scan"), ("wedges", "Wedges"), ("task", "Task"))}
         for chip in self.chips.values():
@@ -107,13 +92,8 @@ class StatusTab(QWidget):
         self.rows = {k: StatusRow(t) for k, t in (("device", "d-scan"), ("wedges", "Wedges"), ("task", "Task"))}
         for row in self.rows.values():
             lay.addWidget(row)
-        if session.server is not None:
-            where = f"this app, which serves it to FLEX on port {session.server.port}"
-        elif session.station_name:
-            where = f"FLEX station {session.station_name}"
-        else:
-            where = "this app (FLEX is not running the d-scan)"
-        lay.addWidget(muted(f"The d-scan is held by {where}. Saved data and the session log: {paths.session_dir()}"))
+        lay.addWidget(muted(f"Served to FLEX on port {session.server.port}. Saved data and the session log: "
+                            f"{paths.session_dir()}"))
         lay.addWidget(log_panel, 1)
 
     def refresh(self) -> None:
@@ -159,10 +139,9 @@ class JobBar(QWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, dscan, *, sim: bool, station=None, server=None):
+    def __init__(self, server: AppServer, *, sim: bool):
         super().__init__()
-        where = f" · FLEX station {station.name}" if station is not None and server is None else ""
-        self.setWindowTitle("d-scan" + (" (simulated)" if sim else "") + where)
+        self.setWindowTitle("d-scan" + (" (simulated)" if sim else ""))
         self.resize(1500, 920)
 
         self.log_panel = LogPanel()
@@ -174,7 +153,7 @@ class MainWindow(QMainWindow):
         log.setLevel(logging.INFO)
         logging.getLogger("flex.gui").addHandler(self.log_panel.handler)
 
-        self.session = Session(dscan, sim=sim, station=station, server=server)
+        self.session = Session(server, sim=sim)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         self.tabs.addTab(LiveTab(self.session), "Live")
@@ -189,16 +168,14 @@ class MainWindow(QMainWindow):
         bar.setSizeGripEnabled(False)
         bar.addWidget(JobBar(self.session), 1)
         self.setStatusBar(bar)
-        if server is not None:  # a FLEX run holds the d-scan: its commands win, ours wait
-            self.strip.flex.held.connect(lambda who: bar.showMessage(
-                f"{who} is using the d-scan: changes from here wait until it ends" if who
-                else "The FLEX run ended", 10000))
+        self.strip.flex.held.connect(lambda who: bar.showMessage(
+            f"{who} is using the d-scan: changes from here are refused until it ends" if who
+            else "The FLEX run ended", 10000))
 
         self.session.state_changed.connect(lambda _: self._refresh())
         self._refresh()
-        log.info("d-scan app started%s%s; data -> %s", " (SIMULATED)" if sim else "",
-                 f", serving to FLEX on port {server.port}" if server is not None
-                 else f" through FLEX station '{station.name}'" if station is not None else "", paths.session_dir())
+        log.info("d-scan started%s, serving to FLEX on port %d; data -> %s", " (SIMULATED)" if sim else "",
+                 server.port, paths.session_dir())
         self._clock = QTimer(self)
         self._clock.timeout.connect(self._refresh)
         self._clock.start(2000)
@@ -209,14 +186,14 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, ev) -> None:
         task = (self.session.state.get("task") or {})
-        held = self.session.server.lease() if self.session.server is not None else None
+        held = self.session.server.lease()
         if held:
             answer = QMessageBox.question(self, "Quit", f"{held} is using the d-scan. Quitting closes "
                                           "the device, and the run will fail. Quit anyway?")
             if answer != QMessageBox.Yes:
                 ev.ignore()
                 return
-        elif task.get("status") == "running" and (self.session.station is None or self.session.server is not None):
+        elif task.get("status") == "running":
             answer = QMessageBox.question(self, "Quit", f"A {task['kind']} is running. Cancel it and quit?")
             if answer != QMessageBox.Yes:
                 ev.ignore()
@@ -228,93 +205,41 @@ class MainWindow(QMainWindow):
         ev.accept()
 
 
-def open_dscan(args) -> tuple:
-    """(dscan, sim, station, server).
-
-    With ``--station``, or when this PC's FLEX opens the d-scan itself, the window works
-    through that station. Otherwise the app opens the device (or the simulation), serves it
-    on ``--port`` for FLEX, and the window works through that server too.
-    """
-    from flex.appkit import AppServer, find_on_station
+def serve(sim: bool, port: int | None = PORT, **options) -> AppServer:
+    """The device (or the simulation) opened, and served to FLEX."""
     from flex_drivers.sphere.dscan import DScan
 
-    unit = getattr(args, "unit", "stage")
-    if not args.sim:
-        found = find_on_station(DRIVER, args.station, client=CLIENT)
-        if found is not None:
-            station, name = found
-            dscan = station.instruments[name]
-            return dscan, bool(dscan.state().get("sim")), station, None
-        if args.station:
-            raise LookupError(f"No d-scan on the FLEX station at {args.station}")
-    device = DScan.simulated("dscan", unit=unit) if args.sim else DScan("dscan", args.serial, unit=unit)
-    if not args.port:
-        return device, args.sim, None, None
-    try:
-        server = AppServer("d-scan", {"dscan": device}, args.port)
-    except Exception:
-        device.close()
-        raise
-    server.announce(CLIENT)
-    station = server.connect("d-scan window")
-    return station.instruments["dscan"], args.sim, station, server
-
-
-def _parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="d-scan: opens the device and serves it to FLEX on its port; "
-                                             "the window keeps working while FLEX runs")
-    ap.add_argument("--sim", action="store_true", help="the simulation instead of the device")
-    ap.add_argument("--headless", action="store_true", help="no window: serve the d-scan until Ctrl+C")
-    ap.add_argument("--port", type=int, default=PORT, help=f"port served to FLEX (default {PORT}; 0: none)")
-    ap.add_argument("--station", default="", help="a FLEX station on another PC, e.g. tcp://pc:29500")
-    ap.add_argument("--serial", default="", help="the d-scan's serial number (default: the first found)")
-    ap.add_argument("--unit", choices=("stage", "insertion"), default="stage",
-                    help="positions in mm of stage travel (default) or of glass inserted; "
-                         "through FLEX, the station's setting applies")
-    return ap
-
-
-def headless(args) -> int:
-    """The d-scan without a window: opened and served to FLEX until Ctrl+C."""
-    import time
-
-    dscan, sim, station, server = open_dscan(args)
-    if server is None:
-        print("Nothing to serve: FLEX opens the d-scan itself, or --port 0.", file=sys.stderr)
-        if station is not None:
-            station.close()
-        return 1
-    station.close()
-    print(f"d-scan{' (simulated)' if sim else ''} serving on {server.address}. Ctrl+C to stop.", flush=True)
-    try:
-        while True:
-            time.sleep(0.5)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        device = server.station.instruments["dscan"]
-        server.close()
-        device.close()
-    return 0
+    device = DScan.simulated("dscan", **options) if sim else DScan("dscan", **options)
+    return AppServer("d-scan", {"dscan": device}, port)
 
 
 def main(argv=None) -> None:
-    from flex.appkit import AppRunning
-
-    args = _parser().parse_args(argv)
+    ap = argparse.ArgumentParser(description="d-scan: the device, served to FLEX")
+    ap.add_argument("--sim", action="store_true", help="the simulation instead of the device")
+    ap.add_argument("--headless", action="store_true", help="no window: serve until Ctrl+C")
+    ap.add_argument("--port", type=int, default=PORT, help=f"port served to FLEX (default {PORT})")
+    ap.add_argument("--serial", default="", help="the d-scan's serial number (default: the first found)")
+    ap.add_argument("--unit", choices=("stage", "insertion"), default="stage",
+                    help="positions in mm of stage travel (default) or of glass inserted")
+    args = ap.parse_args(argv)
+    options = {"serial_number": args.serial, "unit": args.unit}
     if args.headless:
-        sys.exit(headless(args))
+        try:
+            server = serve(args.sim, args.port, **options)
+        except AppRunning as e:
+            sys.exit(str(e))
+        server.wait()
+        server.close()
+        return
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("d-scan")
     theme.apply(app)
     try:
-        dscan, sim, station, server = open_dscan(args)
-    except AppRunning as e:
-        QMessageBox.critical(None, "d-scan", str(e))
-        sys.exit(1)
+        server = serve(args.sim, args.port, **options)
     except Exception as e:
-        QMessageBox.critical(None, "d-scan", f"{e}\n\nStart with --sim to use the simulation.")
+        hint = "" if isinstance(e, AppRunning) else "\n\nStart with --sim to use the simulation."
+        QMessageBox.critical(None, "d-scan", f"{e}{hint}")
         sys.exit(1)
-    win = MainWindow(dscan, sim=sim, station=station, server=server)
+    win = MainWindow(server, sim=args.sim)
     win.show()
     sys.exit(app.exec())

@@ -1,15 +1,11 @@
-"""Where the pulse shaper keeps its calibrations and measurements.
+"""Where the pulse shaper keeps its calibrations and measurements, under FLEX's data folder::
 
-Both live under FLEX's data folder (``[data] root`` in flex.toml), so the app,
-a FLEX station and run scripts on the same PC share them::
-
-    <data root>/pulse-shaper/calibration/     the active calibrations, loaded at start-up
+    <data root>/pulse-shaper/calibration/           the active calibrations, loaded at start-up
     <data root>/pulse-shaper/calibration/history/   every calibration ever accepted
-    <data root>/pulse-shaper/data/<date>/     measurements, saved shapes and session logs
+    <data root>/pulse-shaper/data/<date>/           measurements, saved shapes and session logs
 
-The first time the calibration folder is used it is seeded with the calibration
-this package ships (``defaults/``): the lab unit's measured stripe map and phase
-calibration. Simulated calibrations never go into it.
+A new calibration folder is seeded with the lab unit's calibration (``defaults/``).
+Simulated calibrations never go into it.
 """
 
 from __future__ import annotations

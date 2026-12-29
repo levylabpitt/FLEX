@@ -66,6 +66,9 @@ header shows why.
   config schema before saving. Saving restarts an idle station so the edit
   applies; a running experiment is never aborted — you are told to restart
   the station after it ends.
+- **Station** — start, stop and restart it, and **Release** an instrument so
+  another program can open its hardware (**Acquire** connects it again).
+- **Apps** — the installed [apps](apps.md): which run, and which this station uses.
 - **Drivers** — every driver available in this environment, searchable;
   **Probe** connects one and queries its identity.
 - **Experiments** — recent experiment records; click one for its

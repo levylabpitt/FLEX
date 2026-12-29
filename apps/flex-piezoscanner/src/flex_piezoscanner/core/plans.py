@@ -85,11 +85,11 @@ class ScanSpec:
     def row_of(self, line: int) -> int:
         return self.n_slow - 1 - line if self.slow_down else line
 
-    def with_(self, **kw) -> "ScanSpec":
+    def with_(self, **kw) -> ScanSpec:
         return replace(self, **kw)
 
     @classmethod
-    def from_dict(cls, d: dict) -> "ScanSpec":
+    def from_dict(cls, d: dict) -> ScanSpec:
         """Tolerant of fields added or removed between versions."""
         names = {f.name for f in fields(cls)}
         kw = {}
@@ -181,7 +181,7 @@ def _to_virtual(mapping, axes: list[str], start: dict[str, float]) -> dict[str, 
         return dict(start)
     m, t = mapping
     vec = np.array([start[a] for a in axes]) - t
-    return {a: float(v) for a, v in zip(axes, np.linalg.solve(m, vec))}
+    return {a: float(v) for a, v in zip(axes, np.linalg.solve(m, vec), strict=False)}
 
 
 def _real_moves(mapping, axes: list[str], delta: dict[str, float]) -> dict[str, float]:
@@ -190,7 +190,7 @@ def _real_moves(mapping, axes: list[str], delta: dict[str, float]) -> dict[str, 
         return dict(delta)
     m, _ = mapping
     vec = np.array([delta.get(a, 0.0) for a in axes])
-    return {a: float(v) for a, v in zip(axes, m @ vec)}
+    return {a: float(v) for a, v in zip(axes, m @ vec, strict=False)}
 
 
 def _finish(program: Program, mapping) -> Program:

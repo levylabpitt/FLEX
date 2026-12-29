@@ -320,7 +320,7 @@ class StationServer:
         if released:
             via = "" if released == name else f" with {released}"
             return -32004, (f"{name} is released from FLEX{via}, for another program to use. "
-                            f"Acquire {released} again in the dashboard (Setup, Apps) first.")
+                            f"Acquire {released} again in the dashboard (Setup, Station) first.")
         if name not in self._workers or name not in self.station.instruments:
             have = ", ".join(self._workers) or "none"
             return -32602, f"No instrument '{name}' (loaded: {have})"

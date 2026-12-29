@@ -63,7 +63,7 @@ class ScanFile:
 
     def write_slice(self, index: int, images: np.ndarray) -> None:
         """``images``: (n_channels, n_slow, n_fast)."""
-        for ds, img in zip(self._ds, images):
+        for ds, img in zip(self._ds, images, strict=False):
             ds[index] = img
         self._f.flush()
 

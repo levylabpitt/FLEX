@@ -233,7 +233,7 @@ def create_app(host: Host | None = None) -> FastAPI:
 
     @app.post("/api/stations/release")
     def station_release(op: InstrumentOp):
-        """Close an instrument in the station so a program on that PC (its app) can open the
+        """Close an instrument in the station so another program on that PC can open the
         hardware. Refused by the station while a run holds it."""
         return _hand_over(op, "release")
 
@@ -258,9 +258,8 @@ def create_app(host: Host | None = None) -> FastAPI:
 
     @app.get("/api/apps")
     def installed_apps():
-        """The apps installed beside this FLEX: the instrument class each works with, and for an
-        app that serves its own instrument, whether it runs (``running``) and which of this
-        station's flex.toml entries reach it (``entries``, flex.remote at its port)."""
+        """The apps installed beside this FLEX: whether each runs (``running``) and which of
+        this station's flex.toml entries reach it (``entries``, flex.remote at its port)."""
         from flex.config import load_config
         from flex.station import listening
 

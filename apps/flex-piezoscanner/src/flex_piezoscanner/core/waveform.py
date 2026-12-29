@@ -59,10 +59,6 @@ class Program:
         self._a = np.array([s.a for s in segments], dtype=np.float64)
         self._b = np.array([s.b for s in segments], dtype=np.float64)
 
-    @property
-    def duration_samples(self) -> int:
-        return self.total
-
     def chunk(self, start: int, n: int) -> np.ndarray:
         """Samples ``[start, start+n)``, shape ``(len(axes), n)``, float64."""
         idx = np.arange(start, start + n, dtype=np.int64)
@@ -75,7 +71,7 @@ class Program:
         # Contiguous runs of one segment: the common case is 1-3 per chunk.
         breaks = np.flatnonzero(np.diff(seg)) + 1
         bounds = np.concatenate([[0], breaks, [n]])
-        for lo, hi in zip(bounds[:-1], bounds[1:]):
+        for lo, hi in zip(bounds[:-1], bounds[1:], strict=False):
             s = seg[lo]
             i = (idx[lo:hi] - self.starts[s]).astype(np.float64)
             ns = self.segments[s].n
@@ -93,7 +89,7 @@ class Program:
 
     def value_at(self, index: int) -> dict[str, float]:
         v = self.chunk(index, 1)[:, 0]
-        return {a: float(x) for a, x in zip(self.axes, v)}
+        return {a: float(x) for a, x in zip(self.axes, v, strict=False)}
 
     def end_values(self) -> dict[str, float]:
         return self.value_at(self.total - 1)
@@ -196,7 +192,9 @@ def map_program(program: Program, matrix: np.ndarray, offset: np.ndarray) -> Pro
         for j in range(len(program.axes)):
             nz = np.flatnonzero(m[j] != 0.0)
             if nz.size == 0:
-                kinds.append(AFFINE); na.append(float(t[j])); nb.append(0.0)
+                kinds.append(AFFINE)
+                na.append(float(t[j]))
+                nb.append(0.0)
                 continue
             kk = k[nz]
             if np.all(kk == AFFINE):

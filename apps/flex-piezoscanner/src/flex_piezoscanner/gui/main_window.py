@@ -14,24 +14,33 @@ import os
 import time
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, QSettings, Qt
+from PySide6.QtCore import QRectF, QSettings, Qt
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QDockWidget, QFileDialog, QInputDialog, QLabel, QMainWindow,
-    QMessageBox, QToolButton, QWidget,
+    QApplication,
+    QButtonGroup,
+    QDockWidget,
+    QFileDialog,
+    QInputDialog,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QToolButton,
+    QWidget,
 )
 
-from flex.gui.widgets import FlexLinkBadge
+from flex.appkit import AppRunning, AppServer
+from flex.gui.widgets import FlexBadge
 
-from .. import __version__
+from .. import PORT, __version__
 from ..core import load_position, open_rig
-from ..serving import PORT, AppRunning, serve
 from ..core.analysis import fit_plane
 from ..core.config import config_path, load_config, save_config
 from ..core.engine import Engine, ScanOutcome
 from ..core.plans import PLANES, ScanSpec, SweepSpec, check_scan, raster_seconds, scan_map
 from ..core.settings import PresetStore, ScanSettings
 from ..core.storage import export_tsv, load_scan, scan_file_for
+from ..instrument import PiezoScanner
 from . import theme
 from .bridge import EngineBridge
 from .config_dialog import HardwareDialog
@@ -46,6 +55,8 @@ STATE_TEXT = {"idle": "Idle", "moving": "Moving", "scanning": "Scanning", "line"
               "fault": "Fault"}
 BUSY = ("scanning", "sweeping", "optimizing", "generating")
 _windows: list = []   # keeps replacement windows alive across a hardware restart
+
+
 def _fmt_duration(s: float) -> str:
     if not np.isfinite(s):
         return "—"
@@ -75,9 +86,9 @@ class _Profile:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, *, port: int | None = PORT, simulate: bool = False):
-        """``port``: where the scanner is served to FLEX (None: not served). ``simulate``:
-        the simulator, whatever config.yaml says."""
+    def __init__(self, *, port: int = PORT, simulate: bool = False):
+        """``port``: where the scanner is served to FLEX. ``simulate``: the simulator,
+        whatever config.yaml says."""
         super().__init__()
         self.port = port
         self.settings = QSettings()
@@ -94,19 +105,15 @@ class MainWindow(QMainWindow):
         self._shut = False
 
         # -- hardware -----------------------------------------------------------------
-        # This window owns the cards (open_rig's hardware lock keeps anyone else off) and
-        # serves the same engine to FLEX on its port, the way the LabVIEW apps serve theirs
         self.rig, fallback = open_rig(self.config)
         position = load_position() or _json(self.settings, "position", {})
         self.engine = Engine(self.rig, self.config, position, remember=not self.rig.simulated)
-        self.served = self.server = None
         self._held = ""          # the FLEX run holding the scanner: controls locked meanwhile
-        serve_problem = ""
-        if port is not None:
-            try:
-                self.served, self.server = serve(self.engine, self.config, port=port)
-            except AppRunning as exc:
-                serve_problem = str(exc)
+        try:
+            self.server = AppServer("PiezoScanner", {"piezo": PiezoScanner("piezo", self.engine)}, port)
+        except AppRunning:
+            self.engine.shutdown()
+            raise
         self.limits = self.engine.limits
         self.position = dict(self.engine.position)
         self.units = Units(self.config, self.settings.value("calibrated", True, type=bool))
@@ -153,8 +160,6 @@ class MainWindow(QMainWindow):
         self._refresh_units()
         if fallback:
             self.statusBar().showMessage(f"Hardware unavailable → simulator: {fallback}", 15000)
-        elif serve_problem:
-            self.statusBar().showMessage(f"Not serving to FLEX: {serve_problem}", 15000)
         if cfg_error:
             QMessageBox.warning(self, "Configuration", cfg_error)
         uncal = [a.upper() for a in self.engine.axes if not self.config.profile(a).calibrated]
@@ -222,10 +227,9 @@ class MainWindow(QMainWindow):
         self.lbl_warn = QLabel()
         self.lbl_warn.setStyleSheet("color: #f5a524;")
         sb.addWidget(self.lbl_hw)
-        if self.server is not None:
-            self.flex_badge = FlexLinkBadge(self.server)
-            self.flex_badge.held.connect(self._set_held)
-            sb.addWidget(self.flex_badge)
+        self.flex_badge = FlexBadge(self.server)
+        self.flex_badge.held.connect(self._set_held)
+        sb.addWidget(self.flex_badge)
         sb.addWidget(self.lbl_state)
         sb.addWidget(self.lbl_warn)
         sb.addPermanentWidget(self.lbl_cursor)
@@ -431,8 +435,8 @@ class MainWindow(QMainWindow):
         clamped = self._clamp(ScanSettings.from_dict(ss.to_dict()))
         fast, slow = PLANES[ss.plane]
         lsb = [10 ** -self.units.decimals(a) / self.units.per_volt(a) for a in (fast, slow)]
-        moved = any(abs(p - q) > lsb[i] for pair in (zip(ss.center, clamped.center),
-                                                     zip(ss.size, clamped.size))
+        moved = any(abs(p - q) > lsb[i] for pair in (zip(ss.center, clamped.center, strict=False),
+                                                     zip(ss.size, clamped.size, strict=False))
                     for i, (p, q) in enumerate(pair))
         if moved:
             self.apply_settings(clamped)
@@ -937,9 +941,7 @@ class MainWindow(QMainWindow):
             return
         self._shut = True
         self._save()
-        if self.server is not None:  # FLEX loses the scanner until the app runs again
-            self.server.close()
-            self.served.close()
+        self.server.close()
         self.engine.stop()
         self.bridge.stop()
         self.engine.shutdown()

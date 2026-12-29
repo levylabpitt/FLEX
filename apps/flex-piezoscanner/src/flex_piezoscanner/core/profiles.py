@@ -23,13 +23,6 @@ class ScannerProfile:
     calibrated: bool = True
     notes: str = ""
 
-    @property
-    def span_v(self) -> float:
-        return self.vmax - self.vmin
-
-    def clip_voltage(self, value: float) -> float:
-        return min(max(value, self.vmin), self.vmax)
-
     def to_unit(self, volts: float) -> float:
         return self.offset + self.scale * volts
 
@@ -47,5 +40,3 @@ DEFAULT_PROFILES: dict[str, ScannerProfile] = {
         notes="Placeholder calibration (1 µm/V), not yet measured.",
     ),
 }
-
-DEFAULT_PROFILE = "PSJ"

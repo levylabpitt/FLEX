@@ -1,7 +1,7 @@
 """``flex.remote``: an instrument another program on this PC owns and serves.
 
 An app that owns its hardware (PiezoScanner, d-scan, the pulse shaper) serves its
-instrument from its own process with :func:`flex.appkit.serve_app`, the way the
+instrument from its own process with :class:`flex.appkit.AppServer`, the way the
 LevyLab LabVIEW apps serve the lock-in. The station then lists it as::
 
     [instruments.piezo]
@@ -35,7 +35,7 @@ CLIENT = "FLEX station"
 
 
 class RemoteApp(RemoteInstrument):
-    """One instrument of an app's own server (see :func:`flex.appkit.serve_app`)."""
+    """One instrument of an app's own server (see :class:`flex.appkit.AppServer`)."""
 
     def __init__(self, name: str = "remote", address: str = "", *, instrument: str = "",
                  token: str = "", timeout: float = 5.0, **_: Any):

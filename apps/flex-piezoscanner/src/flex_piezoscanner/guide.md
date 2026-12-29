@@ -1,4 +1,4 @@
-# PiezoScanner (`driver = "piezoscanner"`)
+# PiezoScanner
 
 A piezo XYZ stage driven by NI DSA cards (two PXIe-4461: 4 analog outputs, 4
 inputs) through NI-DAQmx. The outputs drive the piezo amplifier; the inputs

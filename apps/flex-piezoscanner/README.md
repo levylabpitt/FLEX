@@ -1,31 +1,35 @@
-# PiezoScanner v2
+# flex-piezoscanner
 
-Raster-scanning controller for a piezo XYZ stage driven by **NI DSA cards
-(2 × PXIe-4461 = 4 AO + 4 AI) directly through NI-DAQmx**. 2D scans in any
-plane (XY, XZ, YZ), Z stacks, find-surface, a live AO/AI oscilloscope and a
-repeated-line mode for alignment. Single hardware target: the Lockin and
-nidaqstudio backends from v1 are gone.
+Raster scanning of a piezo XYZ stage on NI DSA cards (2 × PXIe-4461 = 4 AO + 4 AI)
+through NI-DAQmx: 2D scans in any plane, Z stacks, find-surface, a live AO/AI
+oscilloscope and a repeated-line mode for alignment. The app owns the cards and
+serves the scanner to FLEX on port 29520.
 
 ## Install
 
-```bash
-git clone https://github.com/levylabpitt/PiezoScanner.git
-cd PiezoScanner
-git checkout v2
-uv venv && uv pip install -e ".[dev]"      # or: python -m venv .venv; pip install -e ".[dev]"
+From the FLEX checkout (`%LOCALAPPDATA%\flex\src` on a lab PC):
+
+```powershell
+pip install -e apps/flex-piezoscanner
 ```
 
-NI's own **NI-DAQmx driver** must be installed on the PXI PC. Without it (or
-with *Use the simulator* ticked) the app runs against a built-in simulator
-that models the same cards, delays and a sample with a focal plane. The
-status bar says **SIMULATOR** in orange whenever that's the case.
+```powershell
+flex shortcuts --app piezoscanner
+```
 
-Run: `piezoscanner` or `python -m piezoscanner`. Tests: `pytest`.
+NI's own **NI-DAQmx driver** must be installed. Without it (or with *Use the
+simulator* ticked) the app runs on a simulator that models the same cards, delays
+and a sample with a focal plane; the status bar then says **SIMULATOR**.
 
-## With FLEX
+## Run
 
-The app owns the DAQ cards and serves the scanner to FLEX on port 29520, the way
-the LabVIEW apps serve the lock-in. In FLEX's `flex.toml`:
+```
+flex-piezoscanner                # the window
+flex-piezoscanner --sim          # the simulator
+flex-piezoscanner --headless     # no window: serves until Ctrl+C
+```
+
+In FLEX's `flex.toml`:
 
 ```toml
 [instruments.piezo]
@@ -33,22 +37,9 @@ driver = "flex.remote"
 address = "tcp://localhost:29520"
 ```
 
-Runs, the dashboard and AI agents then use the same engine the window shows.
-A scan FLEX starts builds live in the window (FLEX saves it under
-`<FLEX data root>\piezoscanner\<date>\`). While a FLEX run holds the scanner,
-the window's controls are locked (Stop still works) and a badge names the run.
-An app started after FLEX connects by itself.
-
-```
-flex-piezoscanner                # the window; serves on port 29520
-flex-piezoscanner --sim          # the simulator
-flex-piezoscanner --headless     # no window, for overnight runs: serves until Ctrl+C
-flex-piezoscanner --port 0       # not served to FLEX
-```
-
-Without the app, FLEX can also open the cards itself (`driver = "piezoscanner"`);
-the window and FLEX never hold the cards at once (a hardware lock refuses the
-second).
+A scan FLEX starts builds live in the window; FLEX saves it under
+`<FLEX data root>\piezoscanner\<date>\`. While a FLEX run holds the scanner, the
+window's controls are locked (Stop still works) and a badge names the run.
 
 ## Hardware setup
 
@@ -62,8 +53,7 @@ second).
 | Profiles | Safe voltage window and linear calibration per stage: `position = offset + scale × volts`, in nm, µm, mm, deg or mrad |
 
 Defaults: X = `PXI1Slot2/ao0`, Y = `PXI1Slot2/ao1`, Z = `PXI1Slot3/ao0`,
-inputs on `PXI1Slot2/ai0…` — change to match your wiring. A v1 config file
-is detected and replaced by v2 defaults (profiles are kept).
+inputs on `PXI1Slot2/ai0…` — change to match your wiring.
 
 ## Using it
 
@@ -127,72 +117,26 @@ is detected and replaced by v2 defaults (profiles are kept).
 - **File → Open scan…** reloads any `.h5`; **Export images (TSV)** writes the
   displayed slice per channel.
 
-## How it works (and why it's fast)
+## How it works
 
-```
-                 ┌──────────── engine thread (owns both cards) ────────────┐
- GUI ──commands──▶ idle: hold position + stream all inputs (continuous)     │
-                 │ move / scan / sweep / line: one synchronized run of a    │
-                 │ precomputed program on every AO + AI, shared clock       │
-                 └──────┬──────────────────────────┬───────────────────────┘
-                 events (lines, position)      ring buffer (AI + delay-aligned AO)
-                        ▼                          ▼
-                 image / files               scope (any time, even idle)
-```
-
-- **The card plays the scan, not Python.** Each 2D raster (or stack slice)
-  is one finite hardware-timed run. Short programs are committed whole before
-  the start trigger; long ones stream through a 4 s buffer with
-  regeneration disabled. The trajectory is precomputed, so the writer only
-  has to stay seconds ahead: no per-line requests, no live updates.
-  Live line and idle run *regenerated* by the card with no software in the loop.
-- **Both cards on one clock**: PXIe_Clk100 reference, the master's
-  SyncPulse for the delta-sigma filters, and every task start-triggered from
-  the master AO task. The run report is under *Help → About*.
-- **Converter delays removed exactly.** The 4461's AI + AO group delay is
-  read from the driver and every window is shifted by it, so *Lag* (under
-  Timing) is only the stage's own mechanical lag.
-- **Every sample counts.** Each pixel is the mean of all samples acquired
-  across it (boxcar integration), not an interpolated pick: N samples per
-  pixel gives √N less noise for free. Ramps are rounded to a whole number of
-  samples per pixel so every pixel integrates the same count.
-- **Gentle trajectories, provably in range.** Every move and flyback is a
-  quintic rest-to-rest segment limited by *max slew*: no steps to ring the
-  piezo, and because it can't overshoot, the whole program is checked against
-  each axis' safe window before anything is played. Optional overscan lets
-  the stage reach constant speed before the image edge.
-- **One owner.** A DSA device allows one AO and one AI task at a time; the
-  engine serializes everything, so centering mid-scan, scope and scan can
-  never fight over the hardware.
-- **Live image** uses pyqtgraph: lines arrive at any rate, the image is
-  redrawn at ≤ 15 fps.
+- **The card plays the scan, not Python.** Each raster (or stack slice) is one
+  hardware-timed run of a precomputed program on every AO and AI. Short programs
+  are committed whole before the start trigger; long ones stream through a 4 s
+  buffer. Live line and idle are regenerated by the card.
+- **Both cards on one clock**: PXIe_Clk100 reference, the master's SyncPulse for
+  the delta-sigma filters, one start trigger. The run report is under *Help → About*.
+- **Converter delays removed.** The 4461's AI + AO group delay is read from the
+  driver and every window is shifted by it, so *Lag* is only the stage's own.
+- **Every sample counts.** Each pixel is the mean of all samples acquired across it.
+- **Trajectories stay in range.** Every move and flyback is a quintic segment
+  limited by *max slew* that cannot overshoot, so the whole program is checked
+  against each axis' safe window before anything is played.
+- **One owner.** One engine thread serializes everything on the hardware.
 
 Files are HDF5: `/images/<channel>` (slices × rows × columns, NaN = not
 acquired; row 0 = low end of the slow axis), `/stack_values`, and attributes
 with the full scan spec, calibration, sample rate, converter delay, DAQ and
 sync report, input settings and profiles.
-
-## Layout
-
-```
-src/piezoscanner/
-  core/                  GUI-free, unit-tested
-    config.py            YAML hardware config (v2 schema)
-    waveform.py          lazily evaluated multi-axis output programs
-    plans.py             scan / sweep / line / move geometry → programs
-    binning.py           sample → pixel boxcar integration
-    rig.py               NI-DAQmx runs: task layout, sync, streaming, delays
-    simrig.py            simulator with the same contract
-    engine.py            the DAQ thread: commands, ring buffer, events
-    ringbuffer.py        multichannel ring for the scope
-    storage.py           HDF5 scan files
-    analysis.py          feature location, plane fit, image leveling
-    settings.py          scan settings (volts) and presets
-  gui/                   PyQt6 + pyqtgraph
-    main_window.py, sidebar.py, image_view.py, scope_view.py,
-    locate_view.py, config_dialog.py, units.py, bridge.py, theme.py
-tests/                   core + engine (simulator) + DAQmx layer (fake driver)
-```
 
 ## Notes
 

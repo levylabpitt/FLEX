@@ -1,18 +1,8 @@
-"""The pulse shaper as the app, the routines and scripts use it.
+"""The shaper instrument as the app and the routines use it.
 
-:class:`Rig` works on the shaper instrument
-(:class:`~flex_pulse_shaper.instrument.PulseShaper`), whichever one it is given:
-
-* the app's own, when it opened the hardware itself;
-* a FLEX station's, through the station, when FLEX runs the shaper.
-
-Both have the same operations, so there is one code path. The rig only adds
-what a program needs on top of them: numpy arrays instead of lists, the
-per-stripe binning done locally, and the levels and voltage modes mirrored so
-the display needs no request to show them.
-
-:class:`Context` carries progress reporting and cancellation for long routines; the GUI
-passes one that emits Qt signals, scripts can use the default (prints progress).
+:class:`Rig` adds what a program needs on top of the operations: numpy arrays instead
+of lists, per-stripe binning, and the levels and voltage modes mirrored for display.
+:class:`Context` carries progress and cancellation for long routines.
 """
 
 from __future__ import annotations
@@ -27,7 +17,7 @@ import numpy as np
 from .dualmask import N_PIXELS, PixelMap, StripeCalibration
 from .hardware import bin_per_stripe, stripe_bins
 
-__all__ = ["Cancelled", "Context", "Rig", "bin_per_stripe", "open_rig", "stripe_bins"]
+__all__ = ["Cancelled", "Context", "Rig", "bin_per_stripe", "stripe_bins"]
 
 
 class Cancelled(Exception):
@@ -62,7 +52,7 @@ class Context:
 
 
 class Rig:
-    """Numpy-friendly access to a pulse shaper instrument, local or a station's."""
+    """Numpy-friendly access to a pulse shaper instrument, the object or a station's."""
 
     def __init__(self, shaper: Any):
         self.shaper = shaper
@@ -81,18 +71,9 @@ class Rig:
         self._bins_key = None
         coeffs = st.get("pixelmap")
         self.pixelmap = PixelMap(tuple(coeffs)) if coeffs else None
-        self.cal = self._load_phase_calibration(st)
-        return st
-
-    def _load_phase_calibration(self, st: dict[str, Any]) -> StripeCalibration | None:
         path = st["calibration"].get("phase")
-        if not path:
-            return None
-        if Path(path).is_file():  # same PC: read it here
-            return StripeCalibration.load(path)
-        d = self.shaper.phase_calibration()  # a station on another PC: it sends the arrays
-        return StripeCalibration(np.asarray(d["levels_a"]), np.asarray(d["phi_a"]),
-                                 np.asarray(d["levels_b"]), np.asarray(d["phi_b"]), d["meta"])
+        self.cal = StripeCalibration.load(path) if path and Path(path).is_file() else None
+        return st
 
     def state(self, fresh: bool = True) -> dict[str, Any]:
         if fresh:
@@ -208,49 +189,3 @@ class Rig:
         if path is not None:
             self.shaper.load_calibration(phase=str(path))
         self.cal = cal
-
-
-class open_rig:
-    """Context manager for scripts: the shaper with the real (or simulated) hardware, on its own.
-
-        with open_rig(sim=False, exposure_ms=1.5) as rig:
-            ...
-
-    The SLM is initialised on entry; on exit it is reset unless ``leave_on`` is True. With
-    FLEX running the shaper, use the station instead (``flex.open_station().shaper``).
-    """
-
-    def __init__(self, sim: bool = False, exposure_ms: float = 1.5, load_calibration: bool = True,
-                 leave_on: bool = False):
-        self.sim, self.exposure_ms, self.load, self.leave_on = sim, exposure_ms, load_calibration, leave_on
-        self.shaper = None
-        self.rig = None
-
-    def __enter__(self) -> Rig:
-        from .hardware import connect_slm, connect_spectrometer
-        from .instrument import PulseShaper
-
-        world = None
-        if self.sim:
-            from .sim import SimWorld
-
-            world = SimWorld()
-        spec = connect_spectrometer(world, self.exposure_ms)
-        try:
-            slm = connect_slm(world)
-        except Exception:
-            spec.close()
-            raise
-        self.shaper = PulseShaper("shaper", slm=slm, spectrometer=spec, sim=self.sim)
-        if not self.load:
-            self.shaper.hw.pixelmap = self.shaper.hw.cal = None
-        self.rig = Rig(self.shaper)
-        return self.rig
-
-    def __exit__(self, *exc) -> None:
-        try:
-            if not self.leave_on:
-                self.rig.init_slm()
-        finally:
-            for part in self.shaper.components.values():
-                part.close()

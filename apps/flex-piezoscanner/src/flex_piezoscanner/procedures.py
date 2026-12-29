@@ -1,15 +1,10 @@
 """Blocking versions of the scanner's background operations, for run scripts.
 
-Each takes the instrument (``station.piezo``, or a local :class:`PiezoScanner`),
-starts the operation, waits for it while the station stays free to abort, and
-returns its :meth:`~flex_piezoscanner.instrument.PiezoScanner.task`::
+Each starts the operation, waits for it while the station stays free to abort, and returns
+its :meth:`~flex_piezoscanner.instrument.PiezoScanner.task`::
 
-    from flex_piezoscanner.procedures import scan, scan_series
-
-    def run(station, gates=(0.0, 0.5, 1.0)):
-        piezo = station.piezo
-        return scan_series(piezo, station.keithley.voltage, gates,
-                           center=[5, 5], size=[2, 2], pixels=128, line_time=0.05)
+    scan_series(station.piezo, station.keithley.voltage, [0.0, 0.5, 1.0],
+                center=[5, 5], size=[2, 2], pixels=128, line_time=0.05)
 """
 
 from __future__ import annotations

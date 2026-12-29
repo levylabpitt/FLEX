@@ -1,9 +1,4 @@
-"""Procedures for run scripts and AI agents: several shaper operations with a check of the result.
-
-They take the shaper instrument, either the station's (``station.shaper`` in a
-run) or a local :class:`~flex_pulse_shaper.instrument.PulseShaper`, and use
-only its operations.
-"""
+"""Procedures for run scripts and AI agents, on the shaper instrument (``station.shaper``)."""
 
 from __future__ import annotations
 

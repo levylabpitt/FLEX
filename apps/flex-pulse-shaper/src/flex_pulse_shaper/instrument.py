@@ -1,33 +1,12 @@
 """The pulse shaper as a FLEX instrument.
 
-In a station's flex.toml::
+:class:`PulseShaper` owns the SLM and the spectrometer and holds the shaper's state
+(levels, voltage modes, background, calibration). Operations take and return plain
+data, so they work the same on the object and through a station; the app's window
+uses them through :class:`~flex_pulse_shaper.rig.Rig`.
 
-    [instruments.slm]
-    driver = "jenoptik.slm_s640d"
-
-    [instruments.spectrometer]
-    driver = "aseq.spectrometer"
-
-    [instruments.shaper]
-    driver = "pulse_shaper"
-    uses = { slm = "slm", spectrometer = "spectrometer" }
-
-or, with no hardware, just::
-
-    [instruments.shaper]
-    driver = "pulse_shaper"
-    simulate = true
-
-:class:`PulseShaper` is a composite instrument: it owns the SLM and the
-spectrometer, so everything that changes them goes through it, and it holds
-the shaper's state (levels, voltage modes, background, calibration). Its
-operations take and return plain data (lists, not arrays), so they are the
-same on the instrument itself and through a station. The desktop app talks
-to it in both cases, through :class:`~flex_pulse_shaper.rig.Rig`.
-
-Calibrations are only loaded from the calibration library folders
-(:mod:`flex_pulse_shaper.paths`): a calibration file can carry pickled data, so
-a client cannot point the station at a file of its choosing.
+Calibrations are only loaded from the library folders (:mod:`flex_pulse_shaper.paths`):
+a calibration file can carry pickled data, so a client cannot point at a file of its own.
 """
 
 from __future__ import annotations
@@ -37,34 +16,33 @@ from typing import Any
 
 import numpy as np
 
-from flex.instrument import Instrument, Numbers, limits, local, read, write
+from flex.instrument import Instrument, Numbers, limits, read, write
 
 from . import paths
 from .analysis import spectrum_stats
 from .dualmask import MAX_LEVEL, N_PIXELS, PixelMap, StripeCalibration
-from .hardware import SLM, Hardware, Spectrometer, load_calibration
+from .hardware import Hardware, load_calibration, open_slm, open_spectrometer
 from .shapes import SLOPE_MAX, SLOPE_WARN, PhaseSpec, ShapeSpec, design
 
 
 class PulseShaper(Instrument):
     """4f pulse shaper: a dual-mask SLM and a spectrometer behind it."""
 
-    uses = {"slm": SLM, "spectrometer": Spectrometer}
-
-    def __init__(self, name: str = "shaper", *, slm: Any = None, spectrometer: Any = None,
-                 sim: bool = False, **kwargs: Any):
-        """``slm`` / ``spectrometer``: the parts, or None while an app has not connected
-        them yet (see :meth:`attach`). In a station both are always given."""
+    def __init__(self, name: str = "shaper", *, sim: bool = False, **kwargs: Any):
+        """Without hardware until :meth:`connect_slm` and :meth:`connect_spectrometer`."""
         super().__init__(name, **kwargs)
         self.sim = sim
         #: where calibrations may be loaded from: the lab's library, or the shipped one when simulating
         self.library = [paths.defaults_dir(), paths.history_dir(sim=True)] if sim else \
             [paths.calibration_dir(), paths.history_dir()]
-        self.hw = Hardware(None, None, *load_calibration(self.library[0]))
+        self.hw = Hardware(*load_calibration(self.library[0]))
         self.calibration_files = {"pixelmap": str(self.library[0] / paths.PIXELMAP),
                                   "phase": str(self.library[0] / paths.phase_file("LO"))}
-        self.use(slm=None, spectrometer=None)
-        self.attach(slm=slm, spectrometer=spectrometer, initialize=False)
+        self._world = None
+        if sim:
+            from .sim import SimWorld
+
+            self._world = SimWorld()  # the optics both simulated parts share
 
         self.add_parameter("exposure", getter=lambda: self._spectrometer().exposure_ms,
                            setter=self.set_exposure, unit="ms", vals=Numbers(0.01, 60_000),
@@ -74,38 +52,50 @@ class PulseShaper(Instrument):
         self.add_parameter("temperature_b", getter=lambda: self._slm().temperature("B"), unit="°C",
                            doc="SLM mask B temperature")
 
-    @local
-    def attach(self, slm: Any = ..., spectrometer: Any = ..., initialize: bool = True) -> None:
-        """Connect or remove a part: an app that opens the hardware itself, one piece at a
-        time. ``...`` leaves a part as it is, None removes it. ``initialize``: the SLM
-        was initialised on connecting (every stripe 0, LOW voltage); otherwise its voltage
-        modes are read from it. Not offered through a station."""
-        parts = dict(self.components)
-        if spectrometer is not ...:
-            parts["spectrometer"] = spectrometer
-            self.hw.spec = spectrometer
-            self.hw._bins_key = None
-        if slm is not ...:
-            parts["slm"] = slm
-            self.hw.slm = slm
-            if slm is not None:
-                if initialize:
-                    self.hw.levels_a[:] = 0
-                    self.hw.levels_b[:] = 0
-                    self.hw.high = {"A": False, "B": False}
-                else:  # an unknown pattern on the device: mirror what can be read
-                    self.hw.high = {m: bool(slm.is_high_voltage(m)) for m in "AB"}
-        self.use(slm=parts.get("slm"), spectrometer=parts.get("spectrometer"))
-
     @classmethod
     def simulated(cls, name: str = "shaper", **options: Any) -> PulseShaper:
-        """The shaper with the simulator's SLM and spectrometer, sharing one optical model."""
-        from .hardware import connect_slm, connect_spectrometer
-        from .sim import SimWorld
+        """The shaper with the simulator's SLM and spectrometer connected."""
+        shaper = cls(name, sim=True, **options)
+        shaper.connect_spectrometer()
+        shaper.connect_slm()
+        return shaper
 
-        world = SimWorld()
-        spectrometer = connect_spectrometer(world, options.pop("exposure_ms", 1.5))
-        return cls(name, slm=connect_slm(world), spectrometer=spectrometer, sim=True, **options)
+    # -- connecting the parts --------------------------------------------------------------
+
+    @write
+    def connect_spectrometer(self, exposure_ms: float = 1.5) -> dict[str, Any]:
+        """Open the spectrometer. Returns its serial number."""
+        if self.hw.spec is None:
+            self.hw.spec = open_spectrometer(self._world, exposure_ms)
+        return {"serial": getattr(self.hw.spec, "serial", None)}
+
+    @write
+    def disconnect_spectrometer(self) -> None:
+        """Close the spectrometer."""
+        spec, self.hw.spec = self.hw.spec, None
+        if spec is not None:
+            spec.close()
+
+    @write
+    def connect_slm(self, initialize: bool = True) -> dict[str, Any]:
+        """Open the SLM. ``initialize``: every stripe to 0 and LOW voltage first; otherwise
+        its voltage modes are read from it. Returns its version and GUID."""
+        if self.hw.slm is None:
+            slm = self.hw.slm = open_slm(self._world, initialize)
+            if initialize:
+                self.hw.levels_a[:] = 0
+                self.hw.levels_b[:] = 0
+                self.hw.high = {"A": False, "B": False}
+            else:
+                self.hw.high = {m: bool(slm.is_high_voltage(m)) for m in "AB"}
+        return {**self.hw.slm.version(), "guid": getattr(self.hw.slm, "guid", None)}
+
+    @write
+    def disconnect_slm(self) -> None:
+        """Close the SLM (it keeps its pattern)."""
+        slm, self.hw.slm = self.hw.slm, None
+        if slm is not None:
+            slm.close()
 
     # -- reading ------------------------------------------------------------------------
 
@@ -122,11 +112,6 @@ class PulseShaper(Instrument):
         waits for the liquid crystal after an SLM change and drops one frame first."""
         self._spectrometer()
         return self.hw.spectrum(int(avg), settle=bool(settle)).tolist()
-
-    @read
-    def stripe_wavelengths(self) -> list[float]:
-        """Centre wavelength of each SLM stripe (nm), from the active stripe map."""
-        return self._pixelmap().wavelength().tolist()
 
     @read
     def state(self) -> dict[str, Any]:
@@ -148,17 +133,6 @@ class PulseShaper(Instrument):
             "calibration_meta": _plain(dict(hw.cal.meta)) if hw.cal is not None else None,
             "dark": hw.dark is not None,
         }
-
-    @read
-    def phase_calibration(self) -> dict[str, Any] | None:
-        """The active phase calibration's arrays, for a program on another PC that cannot
-        read the station's files."""
-        cal = self.hw.cal
-        if cal is None:
-            return None
-        return {"levels_a": cal.levels_a.tolist(), "phi_a": cal.phi_a.tolist(),
-                "levels_b": cal.levels_b.tolist(), "phi_b": cal.phi_b.tolist(),
-                "meta": _plain(dict(cal.meta))}
 
     @read
     @limits(avg=(1, 100))
@@ -363,9 +337,10 @@ class PulseShaper(Instrument):
             self.hw.init_slm()
 
     def close(self) -> None:
-        if self.sim:  # the simulator's parts are the shaper's own; the station closes real ones
-            for part in self.components.values():
-                part.close()
+        try:
+            self.disconnect_spectrometer()
+        finally:
+            self.disconnect_slm()
 
     # -- helpers -------------------------------------------------------------------------------
 

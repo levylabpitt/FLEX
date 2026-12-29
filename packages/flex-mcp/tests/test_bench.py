@@ -226,7 +226,7 @@ def test_an_agent_shapes_a_pulse_from_a_description(tmp_path):
     config = tmp_path / "flex.toml"
     config.write_text("[data]\n" + f'root = "{tmp_path.as_posix()}"\n'
                       "[lab]\nstation = \"optics\"\n"
-                      "[instruments.shaper]\ndriver = \"pulse_shaper\"\nsimulate = true\n", encoding="utf-8")
+                      "[instruments.shaper]\ndriver = \"flex_pulse_shaper.instrument:PulseShaper\"\nsimulate = true\n", encoding="utf-8")
     paths.root.cache_clear()
     paths.calibration_dir.cache_clear()
     station = Station.load(config)

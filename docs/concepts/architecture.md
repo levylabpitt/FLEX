@@ -67,10 +67,9 @@ are always installed together are modules of one package.
 | `flex-mcp` | MCP server and skill for AI agents | no |
 | `flex` | A metapackage that installs the three defaults | yes |
 
-Apps live in their own folder, `apps/`, apart from the framework: each is a
-composite instrument together with its desktop program, installed on its own
-(the first is `flex-pulse-shaper`). FLEX never imports an app; an app depends
-on FLEX and announces itself through entry points. See
+Apps live in their own folder, `apps/`: each is a desktop program that owns its
+hardware and serves it to FLEX, installed on its own. FLEX never imports an app;
+an app depends on FLEX and announces itself through an entry point. See
 [Apps and composite instruments](apps.md).
 
 Optional dependencies are extras of `flex-core`: `[visa]`, `[serial]`,
@@ -289,9 +288,9 @@ reference. Entry points, Python's own mechanism, are used for the one thing a
 dictionary cannot do: finding installed apps.
 
 **Apps beside the framework, not inside it.** A setup with its own program
-(a pulse shaper, a microscope) is an app in `apps/`. It works without a
-station, and through one when FLEX runs it. The framework does not grow with
-each new setup.
+(a pulse shaper, a microscope) is an app in `apps/`. It works without FLEX, and
+serves its instrument to a station that lists it. The framework does not grow
+with each new setup.
 
 ## Known limits
 

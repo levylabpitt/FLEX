@@ -70,11 +70,10 @@ def test_a_new_app_is_complete_clean_and_passes_its_own_tests(tmp_path):
                      "src/flex_demo_lamp/instrument.py", "src/flex_demo_lamp/sim.py",
                      "tests/test_demo_lamp.py"]
     pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'demo_lamp = "flex_demo_lamp.instrument:DemoLamp"' in pyproject
     assert 'demo-lamp = "flex_demo_lamp:APP"' in pyproject
     assert 'flex-demo-lamp = "flex_demo_lamp.gui:main"' in pyproject
     _ruff(root)
-    _pytest(root, extra_path=root / "src")  # the instrument, a station, the window in both modes
+    _pytest(root, extra_path=root / "src")
 
 
 def test_the_generated_instrument_keeps_the_contract_when_imported(tmp_path, monkeypatch):
@@ -84,12 +83,11 @@ def test_the_generated_instrument_keeps_the_contract_when_imported(tmp_path, mon
     monkeypatch.syspath_prepend(str(root / "src"))
     module = importlib.import_module("flex_bench_light")
     assert module.APP == {"title": "Bench light", "description": "Bench light control",
-                          "module": "flex_bench_light", "guide": "guide.md"}
+                          "module": "flex_bench_light", "guide": "guide.md", "port": 29540}
     instrument_cls = importlib.import_module("flex_bench_light.instrument").BenchLight
     sim = instrument_cls.simulated()
     try:
         check_instrument(sim)
-        assert "attach" not in sim.methods()  # local: never offered through a station
     finally:
         sim.close()
 

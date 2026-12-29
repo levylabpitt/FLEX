@@ -11,9 +11,8 @@ transmitted field of each strip is (common ordinary-ray phase dropped)::
 so the *sum* of the mask retardances sets the spectral phase and the *difference*
 sets the amplitude. (Crossed analyzer: i exp(i(phiA+phiB)/2) sin((phiA-phiB)/2).)
 
-This module is hardware-independent. Phase-vs-drive calibration is measured with
-the spectrometer (see ``calibrate_*`` scripts, to come) and stored in
-:class:`PhaseCalibration`.
+The phase-vs-drive calibration is measured with the spectrometer
+(:mod:`flex_pulse_shaper.routines.calibration`).
 """
 
 from __future__ import annotations
@@ -25,7 +24,6 @@ from pathlib import Path
 import numpy as np
 
 N_PIXELS = 640
-PIXEL_PITCH_MM = 0.097
 MAX_LEVEL = 4095  # 12-bit
 
 
@@ -78,7 +76,7 @@ class StripeCalibration:
     ``phi_a[j]`` is the retardance (rad) of mask A, stripe ``j``, at drive levels
     ``levels_a`` (same for B). Curves decrease with level. Stripes that were not
     illuminated during calibration are filled from a scaled factory model
-    (``meta["measured"]`` marks which were measured). Made by ``scripts/calibrate_phase.py``.
+    (``meta["measured"]`` marks which were measured). Made by the Calibration tab.
     """
 
     levels_a: np.ndarray  # (Ma,) increasing

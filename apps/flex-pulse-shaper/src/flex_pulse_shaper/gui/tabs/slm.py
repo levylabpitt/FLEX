@@ -20,8 +20,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from flex.gui import theme
+
 from ...dualmask import MAX_LEVEL, N_PIXELS, masks_to_field
-from .. import theme
 from ..system import System
 from ..widgets import (
     PEN,

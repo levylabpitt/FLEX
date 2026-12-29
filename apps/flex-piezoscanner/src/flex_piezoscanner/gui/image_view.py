@@ -1,21 +1,12 @@
-"""Live image area: one pane per enabled input, in display units.
+"""Live image area: one pane per enabled input, in display units, with the stage's travel,
+the scan region (draggable) and the stage position on top.
 
-Each pane overlays the stage's full travel (outline), the scan region (a
-draggable, resizable box: the scan settings follow it) and the current stage
-position (crosshair). Double-click moves the stage there.
+Mouse: drag on empty space draws a new region (Shift or Ctrl: square), Alt-drag along a
+feature sets the scan angle to it, double-click moves the stage, middle-drag pans.
 
-Mouse: drag on empty space draws a new region (Shift or Ctrl: square), Alt-drag
-along a feature sets the scan angle to it, middle-drag pans, wheel zooms.
-
-With a scan angle the *view* turns with the scan (the scan frame, X′/Y′), so
-the region and the image are always upright rectangles and the travel outline
-is what appears rotated -- the way scanning-probe software presents rotated
-scans.
-
-Geometry is a :class:`Frame`: the display coordinates of the image's origin
-corner and of the ends of its fast and slow edges. That one description
-covers plain, rotated and (volts display of unequal axes) sheared scans, for
-the image transform, the region box and hover read-out alike.
+With a scan angle the *view* turns with the scan, so the region and the image stay upright
+and the travel outline appears rotated. :class:`Frame` describes every case: the display
+coordinates of the image's origin corner and of the ends of its fast and slow edges.
 """
 
 from __future__ import annotations
@@ -28,7 +19,14 @@ import pyqtgraph as pg
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QPolygonF, QTransform
 from PySide6.QtWidgets import (
-    QComboBox, QGridLayout, QHBoxLayout, QLabel, QSlider, QToolButton, QVBoxLayout, QWidget,
+    QComboBox,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QSlider,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
 )
 
 from ..core.analysis import level_image
@@ -42,10 +40,9 @@ COLORMAPS = ("gray", "viridis", "inferno", "magma", "cividis", "turbo")
 def colormap(name: str) -> pg.ColorMap:
     if name == "gray":
         return pg.ColorMap([0.0, 1.0], [(0, 0, 0), (255, 255, 255)])
-    try:
-        return pg.colormap.get(name)
-    except Exception:  # noqa: BLE001
-        return pg.colormap.get(name, source="matplotlib")
+    if name == "gray":  # not one of pyqtgraph's own
+        return pg.ColorMap([0.0, 1.0], [(0, 0, 0), (255, 255, 255)])
+    return pg.colormap.get(name)
 
 
 def robust_levels(data: np.ndarray) -> tuple[float, float] | None:
@@ -69,7 +66,7 @@ class Frame:
     ey: tuple[float, float]   # end of the slow edge (o + slow extent)
 
     @classmethod
-    def rect(cls, r: QRectF) -> "Frame":
+    def rect(cls, r: QRectF) -> Frame:
         return cls((r.left(), r.top()), (r.right(), r.top()), (r.left(), r.bottom()))
 
     def transform(self, nx: int, ny: int) -> QTransform:
@@ -124,7 +121,7 @@ class _DrawViewBox(pg.ViewBox):
     """Left-drag on empty space draws (handled by the owner); other buttons
     keep pyqtgraph's pan (middle) and zoom (right)."""
 
-    def __init__(self, owner: "ChannelImage"):
+    def __init__(self, owner: ChannelImage):
         super().__init__()
         self.owner = owner
 

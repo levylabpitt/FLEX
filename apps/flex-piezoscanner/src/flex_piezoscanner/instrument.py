@@ -1,25 +1,15 @@
-"""PiezoScanner as a FLEX instrument: ``driver = "piezoscanner"`` in flex.toml.
+"""PiezoScanner as a FLEX instrument, on the app's running engine.
 
-The instrument owns the DSA cards through the same :class:`~flex_piezoscanner.core.Engine`
-as the desktop app, so scans, sweeps and moves are identical, hardware-timed
-programs whichever of the two runs them. Only one of them holds the hardware at
-a time (see :mod:`flex_piezoscanner.core.lock`): while FLEX holds it the window
-offers to release it from FLEX, and gives it back when it closes.
-
-Everything is in **volts at the amplifier input**, as in the app's files and
-presets. :meth:`PiezoScanner.info` gives each axis' safe window and calibration
+Everything is in **volts at the amplifier input**, as in the app's files and presets.
+:meth:`PiezoScanner.info` gives each axis' safe window and calibration
 (``position = offset + scale * volts``); :meth:`PiezoScanner.to_volts` converts.
 
-Moves are quick (slew-limited to ``motion.max_slew``, 200 V/s by default) and
-:meth:`PiezoScanner.move` returns when the stage is there. Scans, sweeps,
-locate and optimize take seconds to hours: ``start_*`` returns at once,
-:meth:`PiezoScanner.task` reports progress and the result, :meth:`PiezoScanner.stop`
-ends them. That keeps a station's queue free, so an abort and the safe state
-still work. :mod:`flex_piezoscanner.procedures` has blocking versions for run
-scripts.
+:meth:`PiezoScanner.move` returns when the stage is there. Scans, sweeps, locate and
+optimize take seconds to hours: ``start_*`` returns at once, :meth:`PiezoScanner.task`
+reports progress and the result, :meth:`PiezoScanner.stop` ends them, so a station can
+still abort. :mod:`flex_piezoscanner.procedures` has blocking versions for run scripts.
 
-Every scan is saved as the app saves it (HDF5, same layout, opens in the app),
-under ``<FLEX data root>/piezoscanner/<date>/``.
+Scans are saved as the app saves them (HDF5), under ``<FLEX data root>/piezoscanner/<date>/``.
 """
 
 from __future__ import annotations
@@ -37,10 +27,15 @@ import numpy as np
 from flex.instrument import Instrument, read
 from flex.instrument.rules import local
 
-from .core import load_config, load_position, open_rig
-from .core.config import AppConfig
 from .core.engine import (
-    Aborted, Engine, ErrorEvent, InfoEvent, LineEvent, PositionEvent, ProgressEvent, SliceEvent,
+    Aborted,
+    Engine,
+    ErrorEvent,
+    InfoEvent,
+    LineEvent,
+    PositionEvent,
+    ProgressEvent,
+    SliceEvent,
     SweepEvent,
 )
 from .core.plans import PLANES, SCAN_MODES, ScanSpec, SweepSpec, check_scan, raster_seconds
@@ -74,41 +69,16 @@ def _ident(text: str) -> str:
 class PiezoScanner(Instrument):
     """Piezo XYZ stage on NI DSA cards: raster scans, Z stacks, sweeps, locate and optimize."""
 
-    def __init__(self, name: str = "piezo", *, config: str = "", simulate: bool = False,
-                 data_dir: str = "", realtime: bool = True, app_config: AppConfig | None = None,
-                 engine: Engine | None = None, **kwargs: Any):
-        """``config``: the app's config.yaml (the app's own file by default, so FLEX uses
-        the wiring set in the app's Settings → Hardware). ``simulate``: the built-in
-        simulator instead of the cards. ``data_dir``: where scans are saved (default
-        ``<FLEX data root>/piezoscanner``). ``realtime``: pace the simulator to real
-        time (tests turn it off). ``engine``: a running engine to serve instead of opening
-        the cards (the app's window shares its own this way); it stays the caller's."""
+    def __init__(self, name: str, engine: Engine, *, data_dir: str = "", **kwargs: Any):
+        """``engine``: the app's engine; it stays the caller's to start and shut down.
+        ``data_dir``: where scans are saved (default ``<FLEX data root>/piezoscanner``)."""
         super().__init__(name, **kwargs)
-        if app_config is None:
-            app_config, problem = load_config(config or None)
-            if problem:
-                self.log.warning(problem)
-        if simulate:
-            app_config.daq.simulate = True
-        self.config = app_config
-        self.simulate = bool(app_config.daq.simulate)
+        self.engine = engine
+        self.config = engine.config
+        self.simulate = bool(engine.rig.simulated)
         self._data_dir = data_dir
-        self._owns_engine = engine is None
-        if engine is not None:
-            self.engine = engine
-            self.simulate = bool(engine.rig.simulated)
-        else:
-            rig, _ = open_rig(app_config, owner=f"FLEX instrument '{name}'", fallback=False, realtime=realtime)
-            try:
-                self.engine = Engine(rig, app_config, load_position(), remember=not self.simulate)
-            except Exception:
-                rig.close()
-                lock = getattr(rig, "lock", None)
-                if lock is not None:
-                    lock.release()
-                raise
         self._events = self.engine.listen()
-        self._address = "daqmx://" + ",".join(app_config.daq.devices) + (" (simulated)" if self.simulate else "")
+        self._address = "daqmx://" + ",".join(self.config.daq.devices) + (" (simulated)" if self.simulate else "")
         self._lock = threading.Lock()  # guards the task and scan records below
         self._task: dict[str, Any] = {"id": 0, "kind": None, "status": "idle", "started": None,
                                       "finished": None, "progress": 0.0, "error": None, "result": None,
@@ -116,7 +86,6 @@ class PiezoScanner(Instrument):
         self._scan: dict[str, Any] | None = None  # the current or last scan: spec, stack, lines, file
         self._sweeps: list[dict[str, Any]] = []   # sweeps of the current task (locate shows two)
         self._position = dict(self.engine.position)
-        self._messages: list[str] = []
         self._closed = False
 
         for axis in self.engine.axes:
@@ -135,15 +104,6 @@ class PiezoScanner(Instrument):
 
         self._drainer = threading.Thread(target=self._drain, name=f"piezo-{name}-events", daemon=True)
         self._drainer.start()
-        if self._owns_engine:
-            self.engine.start()
-
-    @classmethod
-    def simulated(cls, name: str = "piezo", **options: Any) -> PiezoScanner:
-        """The app's simulator: the same cards' timing and delays, a stage with a little
-        lag, and a sample with a pattern and a focal plane 40 µm up in Z."""
-        options.pop("simulate", None)
-        return cls(name, simulate=True, **options)
 
     # -- reading -------------------------------------------------------------
 
@@ -410,13 +370,10 @@ class PiezoScanner(Instrument):
 
     @local
     def close(self) -> None:
-        """Stop, close the cards and free the hardware for the app (or FLEX, later)."""
+        """Stop following the engine, and close the scan's file."""
         if self._closed:
             return
         self._closed = True
-        if self._owns_engine:
-            self.engine.stop()
-            self.engine.shutdown()
         self.engine.unlisten(self._events)
         self._events.put(None)
         self._drainer.join(timeout=2)

@@ -1,22 +1,12 @@
-"""The shaper's hardware, held by the instrument: an SLM, a spectrometer and the calibration.
-
-:class:`Hardware` is the state behind :class:`~flex_pulse_shaper.instrument.PulseShaper`:
-averaged spectra with LC settling and background subtraction, per-stripe binning,
-tracked SLM levels and voltage modes, shapes through the active calibration, and
-HIGH/4095 references. Either part may be absent (``None``) while an app connects
-its hardware one piece at a time.
-
-The parts are anything with the methods of :class:`Spectrometer` and :class:`SLM`:
-FLEX's drivers for the real ones (``flex_drivers.aseq``, ``flex_drivers.jenoptik``),
-or the simulator's (:mod:`flex_pulse_shaper.sim`). Code outside the instrument uses
-:class:`flex_pulse_shaper.rig.Rig` instead.
+"""The shaper's hardware, held by :class:`~flex_pulse_shaper.instrument.PulseShaper`:
+averaged spectra, per-stripe binning, SLM levels and voltage modes, and shapes through
+the active calibration. Either part may be absent (None).
 """
 
 from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Protocol, runtime_checkable
 
 import numpy as np
 
@@ -24,34 +14,6 @@ from . import paths
 from .dualmask import N_PIXELS, PixelMap, StripeCalibration, shape_to_levels
 
 SETTLE_S = 0.3  # LC response margin after changing the SLM
-
-
-@runtime_checkable
-class Spectrometer(Protocol):
-    """What the shaper needs from a spectrometer."""
-
-    exposure_ms: float
-
-    @property
-    def wavelength(self) -> np.ndarray: ...
-    def get_spectrum(self) -> tuple[np.ndarray, np.ndarray]: ...
-    def get_raw_frame(self) -> np.ndarray: ...
-    def close(self) -> None: ...
-
-
-@runtime_checkable
-class SLM(Protocol):
-    """What the shaper needs from a dual-mask SLM."""
-
-    guid: str
-
-    def init(self) -> None: ...
-    def set_levels(self, levels_a, levels_b) -> None: ...
-    def set_high_voltage(self, display: str, high: bool = True) -> None: ...
-    def is_high_voltage(self, display: str) -> bool: ...
-    def temperature(self, sensor: str = "A") -> float: ...
-    def version(self) -> dict: ...
-    def close(self) -> None: ...
 
 
 def load_calibration(folder: Path | None = None) -> tuple[PixelMap | None, StripeCalibration | None]:
@@ -74,10 +36,9 @@ def bin_per_stripe(s: np.ndarray, bins: list[np.ndarray]) -> np.ndarray:
 
 
 class Hardware:
-    def __init__(self, spec=None, slm=None, pixelmap: PixelMap | None = None,
-                 cal: StripeCalibration | None = None):
-        self.spec = spec
-        self.slm = slm
+    def __init__(self, pixelmap: PixelMap | None = None, cal: StripeCalibration | None = None):
+        self.spec = None
+        self.slm = None
         self.pixelmap = pixelmap
         self.cal = cal
         self.dark: np.ndarray | None = None  # optional extra background (on top of the CCD dark level)
@@ -161,7 +122,7 @@ class Hardware:
         return s
 
 
-def connect_spectrometer(sim_world=None, exposure_ms: float = 1.5):
+def open_spectrometer(sim_world=None, exposure_ms: float = 1.5):
     """The real spectrometer, or the simulator's when given its ``sim_world``."""
     if sim_world is not None:
         from .sim import SimSpectrometer
@@ -172,7 +133,7 @@ def connect_spectrometer(sim_world=None, exposure_ms: float = 1.5):
     return ASEQSpectrometer("spectrometer", exposure_ms=exposure_ms)
 
 
-def connect_slm(sim_world=None, initialize: bool = True, guid: str = ""):
+def open_slm(sim_world=None, initialize: bool = True):
     """The real SLM, or the simulator's when given its ``sim_world``."""
     if sim_world is not None:
         from .sim import SimSLM
@@ -180,4 +141,4 @@ def connect_slm(sim_world=None, initialize: bool = True, guid: str = ""):
         return SimSLM(sim_world, initialize=initialize)
     from flex_drivers.jenoptik import JenoptikSLM
 
-    return JenoptikSLM("slm", guid=guid, initialize=initialize)
+    return JenoptikSLM("slm", initialize=initialize)

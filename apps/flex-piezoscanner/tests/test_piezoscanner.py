@@ -1,23 +1,22 @@
-"""PiezoScanner as a FLEX instrument: on its own, through a station, released and acquired."""
+"""PiezoScanner as a FLEX instrument: on its own, and served to a station."""
 
 import time
+from contextlib import contextmanager
 
 import numpy as np
 import pytest
 
-from flex.appkit import flex_status
+from flex.appkit import AppServer
 from flex.client import connect
 from flex.config import FlexConfig
-from flex.protocols import ZMQInstrumentError
 from flex.server import StationServer
 from flex.station import Station
 from flex_piezoscanner import procedures
-from flex_piezoscanner.core import HardwareBusy, HardwareLock
+from flex_piezoscanner.core import Engine, HardwareBusy, HardwareLock
 from flex_piezoscanner.core.config import AppConfig, load_position, save_position
+from flex_piezoscanner.core.simrig import SimRig
 from flex_piezoscanner.core.storage import load_scan
 from flex_piezoscanner.instrument import PiezoScanner
-
-CLASS = "flex_piezoscanner.instrument.PiezoScanner"
 
 
 def wait(piezo, timeout=20.0):
@@ -28,13 +27,29 @@ def wait(piezo, timeout=20.0):
     return piezo.task()
 
 
-@pytest.fixture
-def piezo(tmp_path):
-    cfg = AppConfig()
-    cfg.daq.simulate = True
-    inst = PiezoScanner("piezo", app_config=cfg, realtime=False, data_dir=str(tmp_path))
+@contextmanager
+def running(tmp_path, realtime=False):
+    """The scanner on a simulated engine, as the app builds it."""
+    engine = Engine(SimRig(cfg := simulated_config(), realtime=realtime), cfg, {})
+    engine.start()
+    inst = PiezoScanner("piezo", engine, data_dir=str(tmp_path))
     yield inst
     inst.close()
+    assert engine._thread.is_alive()  # the engine is the app's, not the instrument's
+    engine.stop()
+    engine.shutdown()
+
+
+def simulated_config():
+    cfg = AppConfig()
+    cfg.daq.simulate = True
+    return cfg
+
+
+@pytest.fixture
+def piezo(tmp_path):
+    with running(tmp_path) as inst:
+        yield inst
 
 
 def test_moves_and_parameters(piezo):
@@ -85,10 +100,7 @@ def test_locate_finds_the_focal_plane(piezo):
 
 
 def test_one_operation_at_a_time_and_stop(tmp_path):
-    cfg = AppConfig()
-    cfg.daq.simulate = True
-    paced = PiezoScanner("piezo", app_config=cfg, realtime=True, data_dir=str(tmp_path))
-    try:
+    with running(tmp_path, realtime=True) as paced:
         paced.move(x=5.0, y=5.0)
         paced.start_scan(pixels=16, line_time=0.2)
         time.sleep(0.3)
@@ -101,8 +113,6 @@ def test_one_operation_at_a_time_and_stop(tmp_path):
         time.sleep(0.2)
         paced.safe()  # stops, and holds
         assert not paced.engine.busy
-    finally:
-        paced.close()
 
 
 def test_a_scan_outside_the_safe_window_is_refused_at_once(piezo):
@@ -131,93 +141,32 @@ def test_procedures(piezo):
     values = []
     series = procedures.scan_series(piezo, values.append, [1, 2], center=[3, 4], size=[0.5, 0.5],
                                     pixels=8, line_time=0.005, name="gate")
-    assert values == [1, 2] and [s["path"].endswith(f"_gate_{v}.h5") for s, v in zip(series, (1, 2))] == [True, True]
+    assert values == [1, 2] and [s["path"].endswith(f"_gate_{v}.h5") for s, v in zip(series, (1, 2), strict=False)] == [True, True]
 
 
-# -- through a station ----------------------------------------------------------------
-
-
-@pytest.fixture
-def served(tmp_path):
-    cfg = FlexConfig.model_validate({"instruments": {"piezo": {
-        "driver": "piezoscanner", "simulate": True, "realtime": False, "data_dir": str(tmp_path)}}})
-    station = Station.load(cfg)
-    assert station.failed == {}
-    server = StationServer(station)
-    server.start()
-    remote = connect(f"tcp://127.0.0.1:{server.port}", timeout=5.0)
-    yield station, server, remote
-    remote.close()
-    server.stop()
-    station.close()
-
-
-def test_through_a_station(served):
-    _, server, remote = served
-    piezo = remote.piezo
-    piezo.move(x=2.0, y=2.0)
-    assert piezo.x() == 2.0
-    task = procedures.scan(piezo, center=[2, 2], size=[0.5, 0.5], pixels=8, line_time=0.005)
-    assert task["result"]["completed"]
-    assert len(piezo.image(0)["rows"]) == 8
-    assert flex_status(CLASS, f"tcp://127.0.0.1:{server.port}")["state"] == "held"
-
-
-def test_released_and_acquired_through_the_station(served):
-    station, server, remote = served
-    address = f"tcp://127.0.0.1:{server.port}"
-    remote.piezo.move(z=6.0)
-    assert remote.release("piezo") == ["piezo"]
-    assert flex_status(CLASS, address)["state"] == "released"
-    with pytest.raises(ZMQInstrumentError, match="released from FLEX"):
-        remote.piezo.position()
-    remote.acquire("piezo")
-    assert remote.piezo.state()["state"] in ("idle", "moving")
-
-
-def test_the_hardware_has_one_owner(tmp_path):
-    first = HardwareLock("the window", folder=str(tmp_path))
+def test_the_cards_have_one_owner(tmp_path):
+    first, second = HardwareLock(str(tmp_path)), HardwareLock(str(tmp_path))
     first.acquire()
-    second = HardwareLock("FLEX instrument 'piezo'", folder=str(tmp_path))
-    with pytest.raises(HardwareBusy, match=r"in use by the window \(process \d+\)"):
+    with pytest.raises(HardwareBusy, match="already running"):
         second.acquire()
     first.release()
     second.acquire()
     second.release()
 
 
-def test_the_position_is_shared_between_owners(tmp_path):
+def test_the_position_is_remembered(tmp_path):
     path = str(tmp_path / "position.json")
     save_position({"x": 1.5, "z": 4.0}, path)
     assert load_position(path) == {"x": 1.5, "z": 4.0}
     assert load_position(str(tmp_path / "missing.json")) == {}
 
 
-# -- the app owns the cards and serves the scanner to FLEX (flex.remote) ----------------
-
-@pytest.fixture
-def engine():
-    from flex_piezoscanner.core import open_rig
-    from flex_piezoscanner.core.engine import Engine
-
-    cfg = AppConfig()
-    cfg.daq.simulate = True
-    rig, _ = open_rig(cfg, realtime=False)
-    eng = Engine(rig, cfg, {})
-    eng.start()
-    yield eng, cfg
-    eng.stop()
-    eng.shutdown()
-
-
-def test_the_window_engine_is_served_to_flex(engine, tmp_path):
-    """The served instrument follows the window's engine: FLEX's scans are its own tasks,
-    the window's work is not, and a run's lease reaches the app's server."""
-    from flex_piezoscanner.serving import serve
-
-    eng, cfg = engine
-    window_events = eng.events  # what the window's bridge reads, untouched by the instrument
-    inst, server = serve(eng, cfg, port=None, data_dir=str(tmp_path))
+def test_served_to_flex(piezo):
+    """FLEX's scans are its own tasks, the window's work is not, and a run's lease reaches
+    the app's server."""
+    eng, inst = piezo.engine, piezo
+    window_events = eng.events  # what the window's bridge reads
+    server = AppServer("PiezoScanner", {"piezo": inst}, None)
     st = Station.load(FlexConfig.model_validate(
         {"lab": {"station": "montana"},
          "instruments": {"piezo": {"driver": "flex.remote", "address": server.address}}}))
@@ -248,8 +197,6 @@ def test_the_window_engine_is_served_to_flex(engine, tmp_path):
         main.stop()
         st.close()
         server.close()
-        inst.close()
-    assert eng.state == "idle" and eng._thread.is_alive()  # closing the instrument left the engine running
 
 
 def _spec():

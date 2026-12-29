@@ -5,12 +5,8 @@ queued and run one at a time; while idle it acquires live spectra and polls the 
 The GUI talks only to :class:`System` (main thread), which mirrors the instrument state
 and re-emits everything as Qt signals.
 
-The hardware thread always works on a shaper instrument, through a
-:class:`~flex_pulse_shaper.rig.Rig`. On its own it makes its own
-:class:`~flex_pulse_shaper.instrument.PulseShaper` and attaches the SLM and the
-spectrometer (or the simulator's) as they connect. When FLEX runs this pulse
-shaper, it uses the station's instead: the same operations, under the station's
-rules. Nothing above this module knows which one it has.
+The shaper is reached through the app's own server, so the window's commands queue
+with FLEX's and are refused while a run holds it.
 """
 
 from __future__ import annotations
@@ -28,9 +24,10 @@ from typing import Any
 import numpy as np
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
+from flex.appkit import AppServer
+
 from .. import paths
 from ..dualmask import PixelMap, StripeCalibration
-from ..hardware import connect_slm, connect_spectrometer
 from ..rig import Cancelled, Context, Rig
 
 log = logging.getLogger("flex_pulse_shaper")
@@ -50,30 +47,18 @@ class Job:
 
 
 class HardwareThread(QThread):
-    spectrum = Signal(object, object, float)  # wl, counts, timestamp
+    spectrum = Signal(object, object)  # wl, counts
     job_started = Signal(int, str, bool)  # id, name, quiet
     job_progress = Signal(str, float, str)  # name, fraction, message
     job_data = Signal(str, object)  # name, payload
     job_finished = Signal(int, object, str)  # id, result, error ("" if ok)
     state = Signal(dict)
 
-    def __init__(self, sim: bool, station: tuple | None = None, server: Any = None):
+    def __init__(self, sim: bool, shaper: Any):
         super().__init__()
         self.sim = sim
-        #: (RemoteStation, shaper name) when the shaper is reached through a server: FLEX's
-        #: station, or this app's own (``server``), which opens the parts itself
-        self.station = station
-        self.own = server is not None
-        self.world = None
-        if station is not None:  # the station's shaper
-            remote, name = station
-            self.shaper = remote.instruments[name]
-        else:  # our own; its parts are connected below, one at a time
-            from ..instrument import PulseShaper
-
-            self.shaper = PulseShaper("shaper", sim=sim)
-        #: the app's view of the shaper: the same in both cases
-        self.rig = Rig(self.shaper)
+        self.shaper = shaper
+        self.rig = Rig(shaper)
         self._q: queue.Queue[Job] = queue.Queue()
         self._stop = False
         self._cancel = False
@@ -108,7 +93,7 @@ class HardwareThread(QThread):
             if live:
                 try:
                     s = self.rig.spectrum(self.live_avg)
-                    self.spectrum.emit(self.rig.wavelength, s, time.time())
+                    self.spectrum.emit(self.rig.wavelength, s)
                 except Exception as e:  # keep the loop alive; report once
                     self._fail("spec", e)
                     time.sleep(0.5)
@@ -167,7 +152,6 @@ class HardwareThread(QThread):
             "high": dict(r.high),
             "temps": self._temps,
             "live": self.live,
-            "station": self.station[1] if self.station and not self.own else None,
         }
         if r.has_spectrometer:
             lo, hi = shaper["wavelength_range"]
@@ -178,73 +162,31 @@ class HardwareThread(QThread):
         self.state.emit(st)
 
     # -- connecting the parts (run on this thread) -----------------------------------
-    # On our own we open the hardware and attach it to our shaper. Through this app's own
-    # server the served shaper opens them (ServedShaper). Through FLEX's station there is
-    # nothing to open: the station holds both parts, and nothing is reset.
-
-    def _world(self):
-        if self.world is None:
-            from ..sim import SimWorld
-            self.world = SimWorld()
-        return self.world
 
     def connect_spec(self, exposure_ms: float) -> dict:
-        try:
-            if self.station is None:
-                spec = connect_spectrometer(self._world() if self.sim else None, exposure_ms)
-                self.shaper.attach(spectrometer=spec)
-                self.rig.refresh()
-            elif self.own:
-                self.shaper.connect_spectrometer(exposure_ms)
-                self.rig.refresh()
-            self._error["spec"] = ""
-            return {"serial": self.rig.state()["serial"]}
-        except Exception as e:
-            self._error["spec"] = f"{type(e).__name__}: {e}"
-            raise
-
-    def disconnect_spec(self) -> None:
-        if self.own:
-            self.shaper.disconnect_spectrometer()
-            self.rig.refresh()
-            return
-        if self.station is not None:
-            return
-        spec = self.shaper.components.get("spectrometer")
-        self.shaper.attach(spectrometer=None)
-        self.rig.refresh()
-        if spec is not None:
-            spec.close()
+        return self._connect("spec", lambda: self.shaper.connect_spectrometer(exposure_ms))
 
     def connect_slm(self, initialize: bool) -> dict:
+        self._last_poll = 0.0
+        return self._connect("slm", lambda: self.shaper.connect_slm(initialize))
+
+    def _connect(self, which: str, connect: Callable[[], dict]) -> dict:
         try:
-            if self.station is None:
-                slm = connect_slm(self._world() if self.sim else None, initialize=initialize)
-                self.shaper.attach(slm=slm, initialize=initialize)
-                self.rig.refresh()
-            elif self.own:
-                self.shaper.connect_slm(initialize)
-                self.rig.refresh()
-            self._error["slm"] = ""
-            self._last_poll = 0
-            st = self.rig.state()
-            return {**(st["version"] or {}), "guid": st["guid"]}
+            info = connect()
+            self.rig.refresh()
         except Exception as e:
-            self._error["slm"] = f"{type(e).__name__}: {e}"
+            self._error[which] = f"{type(e).__name__}: {e}"
             raise
+        self._error[which] = ""
+        return info
+
+    def disconnect_spec(self) -> None:
+        self.shaper.disconnect_spectrometer()
+        self.rig.refresh()
 
     def disconnect_slm(self) -> None:
-        if self.own:
-            self.shaper.disconnect_slm()
-            self.rig.refresh()
-            return
-        if self.station is not None:
-            return
-        slm = self.shaper.components.get("slm")
-        self.shaper.attach(slm=None)
+        self.shaper.disconnect_slm()
         self.rig.refresh()
-        if slm is not None:
-            slm.close()
 
 
 class System(QObject):
@@ -258,21 +200,15 @@ class System(QObject):
     progress = Signal(str, float, str)
     job_data = Signal(str, object)
 
-    def __init__(self, sim: bool = False, station: tuple | None = None, server: Any = None):
-        """``station``: (RemoteStation, shaper name) to work through a server: FLEX's
-        station, or this app's own ``server`` (:class:`flex.appkit.AppServer`), which serves
-        the shaper to FLEX. ``sim`` says whether the shaper is simulated."""
+    def __init__(self, server: AppServer):
         super().__init__()
-        self.sim = sim
         self.server = server
-        through_flex = station is not None and server is None
-        self.station_name = station[0].name if through_flex else None
-        self.station_address = station[0].address if through_flex else ""
-        self.hw = HardwareThread(sim, station, server)
-        self.state: dict = {"spec": False, "slm": False, "sim": sim}
+        self.sim = server.station.shaper.sim
+        self.link = server.connect("Pulse shaper window")
+        self.hw = HardwareThread(self.sim, self.link.shaper)
+        self.state: dict = {"spec": False, "slm": False, "sim": self.sim}
         self.wl: np.ndarray | None = None
         self.last: np.ndarray | None = None
-        self.last_time = 0.0
         self.reference: np.ndarray | None = None
         self.dark: np.ndarray | None = None
         self.pixelmap: PixelMap | None = None
@@ -403,10 +339,10 @@ class System(QObject):
 
     # -- signal handlers ------------------------------------------------------------------
 
-    def _on_spectrum(self, wl, s, t) -> None:
+    def _on_spectrum(self, wl, s) -> None:
         # only store: the display timer emits the newest spectrum at <= DISPLAY_HZ, so a slow
         # redraw drops stale frames instead of building up a growing backlog
-        self.wl, self.last, self.last_time = wl, s, t
+        self.wl, self.last = wl, s
         self._fresh = True
 
     def _emit_latest(self) -> None:
@@ -441,3 +377,5 @@ class System(QObject):
             time.sleep(0.02)
         self.hw.stop()
         self.hw.wait(3000)
+        self.link.close()
+        self.server.close()

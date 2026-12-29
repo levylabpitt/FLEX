@@ -108,10 +108,10 @@ design and each layer in turn.
 Optional packages: `flex-nextcloud` (file storage), `flex-asana` (a task
 per experiment) and `flex-mcp` (AI agents, below).
 
-Setups with their own program live in `apps/`, beside the framework. Each
-works on its own and through a station when FLEX runs it:
-[the pulse shaper](apps/flex-pulse-shaper/README.md) and
-[the d-scan](apps/flex-dscan/README.md); see
+Setups with their own program live in `apps/`. Each app owns its hardware and
+serves it to FLEX: [PiezoScanner](apps/flex-piezoscanner/README.md),
+[the d-scan](apps/flex-dscan/README.md) and
+[the pulse shaper](apps/flex-pulse-shaper/README.md); see
 [Apps and composite instruments](docs/concepts/apps.md). Optional dependencies are extras of `flex-core`: `[visa]`,
 `[serial]`, `[postgres]`, `[tdms]`, `[app]`.
 

@@ -1,15 +1,5 @@
-"""Locate panel: find a feature along any axis, optimise the position on a
-signal, and collect surface points for the tilt-following plane.
-
-* **Locate**: one sweep of an axis (optionally a second, finer sweep around
-  the first hit), every input plotted against position, the feature of the
-  chosen signal marked: peak, dip, steepest rise/fall or a level crossing.
-* **Optimize**: iterated short sweeps over the chosen axes with a shrinking
-  range, ending on the optimum (hysteresis-compensated approach).
-* **Plane**: add the stage position as a surface point after locating the
-  surface at several XY spots; three or more fit the plane Z follows.
-
-Positions in the controls are display units; signals carry volts.
+"""Locate panel: find a feature along an axis, optimise the position on a signal, and collect
+surface points for the plane Z follows. Positions are display units; signals carry volts.
 """
 
 from __future__ import annotations
@@ -18,8 +8,16 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QLabel, QPushButton, QSpinBox, QToolButton,
-    QVBoxLayout, QWidget,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QGridLayout,
+    QLabel,
+    QPushButton,
+    QSpinBox,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
 )
 
 from ..core.analysis import MODES, locate

@@ -4,14 +4,34 @@ from __future__ import annotations
 
 import copy
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTabWidget,
-    QVBoxLayout, QWidget,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QTableWidget,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
 )
 
-from ..core.config import AI_RANGES, AO_RANGES, AXES, AXIS_LABELS, SAMPLE_RATES, AppConfig, InputConfig
+from ..core.config import (
+    AI_RANGES,
+    AO_RANGES,
+    AXES,
+    AXIS_LABELS,
+    SAMPLE_RATES,
+    AppConfig,
+    InputConfig,
+)
 from ..core.profiles import UNITS, ScannerProfile
 from ..core.rig import list_devices
 

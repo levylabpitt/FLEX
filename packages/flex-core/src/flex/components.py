@@ -60,9 +60,10 @@ def available(group: str) -> dict[str, str]:
 
 
 def apps() -> dict[str, dict[str, Any]]:
-    """Installed FLEX apps: ``{name: {"title", "description", "module", "guide", "port"}}``.
+    """Installed FLEX apps: ``{name: {"title", "description", "module", "guide", "icon", "port"}}``.
     An app declares itself with a ``flex.apps`` entry point naming such a dict; it is started
     as ``python -m <module>``. ``guide``: a file in that module for AI agents (optional).
+    ``icon``: its .ico file in that module, or "" for FLEX's.
     ``port``: where the app serves its instrument (``flex.remote``), or None. One that
     cannot be loaded is left out."""
     found: dict[str, dict[str, str]] = {}
@@ -74,7 +75,7 @@ def apps() -> dict[str, dict[str, Any]]:
         if info.get("module"):
             found[ep.name] = {"title": info.get("title", ep.name),
                               "description": info.get("description", ""), "module": info["module"],
-                              "guide": info.get("guide", ""),
+                              "guide": info.get("guide", ""), "icon": info.get("icon", ""),
                               "port": int(info["port"]) if info.get("port") else None}
     return found
 

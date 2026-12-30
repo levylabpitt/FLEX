@@ -1,4 +1,5 @@
-"""Other instruments: any FLEX driver, any LevyLab app by its command names, or one of FLEX's station."""
+"""Other instruments: a FLEX app's, any FLEX driver, any LevyLab app by its command names, or one of
+FLEX's station."""
 
 from __future__ import annotations
 
@@ -17,11 +18,13 @@ from flex.client import RemoteInstrument
 from flex.config import InstrumentConfig, load_config
 from flex.instrument import Instrument
 from flex.protocols import ZMQInstrument
+from flex_lockin_recorder import PORT
 
 ANY_APP = "any app"
 STATION = "FLEX station"
 CHECK_EVERY = 5.0  # s
 _NOT_DRIVERS = {"flex.remote", "levylab.transport_server"}
+_APP_OWNS = {"sphere.dscan": "dscan"}  # hardware that only its app can open, where the app is installed
 _NOT_READING = re.compile(r"_|set|write|close|connect|disconnect|start|stop|call$|help$", re.I)
 log = logging.getLogger("flex_lockin_recorder")
 
@@ -74,11 +77,20 @@ def pick(reply: Any, field: str | None, name: str) -> float | str:
 
 
 @lru_cache
+def apps() -> dict[str, str]:
+    """The installed FLEX apps, but this one: ``{"dscan": "d-scan app"}``."""
+    return {name: f"{info['title']} app" for name, info in components.apps().items()
+            if info["port"] not in (None, PORT)}
+
+
+@lru_cache
 def drivers() -> dict[str, str]:
     """What can be connected, with the default address of each."""
     found = {ANY_APP: "", STATION: f"tcp://localhost:{load_config().server.port}/"}
+    ports = {name: info["port"] for name, info in components.apps().items()}
+    found.update((title, f"tcp://localhost:{ports[name]}") for name, title in apps().items())
     for name in components.available("drivers"):
-        if name in _NOT_DRIVERS:
+        if name in _NOT_DRIVERS or _APP_OWNS.get(name) in apps():
             continue
         try:
             cls = components.resolve_driver(name)
@@ -95,6 +107,8 @@ class Connection:
 
     def __init__(self, name: str, driver: str, address: str = "",
                  changed: Callable[[str], None] = lambda text: None):
+        if _APP_OWNS.get(driver) in apps():
+            driver, address = apps()[_APP_OWNS[driver]], ""
         if driver not in drivers():
             raise ValueError(f"unknown driver {driver!r}")
         if driver == ANY_APP and not address:
@@ -197,6 +211,8 @@ class Connection:
             station, _, instrument = self.address.rstrip("/").rpartition("/")
             return InstrumentConfig(driver="flex.remote", address=station, instrument=instrument,
                                     token=load_config().server.token).build(self.name)
+        if self.driver in apps().values():
+            return InstrumentConfig(driver="flex.remote", address=self.describe()["address"]).build(self.name)
         return InstrumentConfig(driver=self.driver, address=self.address).build(self.name)
 
 

@@ -13,5 +13,6 @@ APP = {
     "description": "Piezo stage raster scans, Z stacks, live scope, locate and optimize",
     "module": "flex_piezoscanner",
     "guide": "guide.md",
+    "icon": "icon.ico",
     "port": PORT,
 }

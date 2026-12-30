@@ -334,6 +334,7 @@ def main(argv=None) -> None:
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("Pulse shaper")
     theme.apply(app)
+    theme.use_icon(app, "flex_pulse_shaper")
     try:
         server = serve(args.sim, args.port)
     except AppRunning as e:

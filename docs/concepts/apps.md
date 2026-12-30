@@ -98,7 +98,7 @@ the dashboard and AI agents use the same setup the window shows.
   commands and FLEX's are never interleaved. (PiezoScanner's window reads its
   engine directly, for the full-rate scope.)
 - **Starting and stopping.** An app started after FLEX connects by itself; the
-  dashboard's Setup, Apps tab shows which apps run. Quitting an app takes its
+  dashboard's Apps page shows which apps run. Quitting an app takes its
   instrument out of FLEX until it runs again, except the Lock-in Recorder: its
   window can close while it records or a run holds it. `--headless` serves without a
   window, `--sim` serves a simulation.

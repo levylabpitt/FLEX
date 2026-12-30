@@ -45,12 +45,12 @@ class RemoteApp(RemoteInstrument):
         if parts.hostname in ("localhost", "127.0.0.1", "::1") and parts.port and not listening(parts.port):
             # nothing to wait for: the app is not running on this PC
             raise ConnectionError(f"no app answers at {address}: start it (it connects by itself), "
-                                  "or connect it in the dashboard (Setup, Apps)")
+                                  "or connect it on the dashboard's Apps page")
         try:
             station = RemoteStation(address, timeout=timeout, token=token, client=CLIENT)
         except Exception as e:
             raise ConnectionError(f"no app answers at {address}: start it, then connect it again "
-                                  f"in the dashboard (Setup, Apps) ({e})") from e
+                                  f"on the dashboard's Apps page ({e})") from e
         info = station.describe(methods=True)
         entries = info["instruments"]
         tops = [n for n, e in entries.items() if not e.get("part_of")]

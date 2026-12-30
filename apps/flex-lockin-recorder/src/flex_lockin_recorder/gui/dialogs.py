@@ -169,15 +169,18 @@ class AddInstrument(QDialog):
     def _drivers(self, drivers: dict | None, error: str) -> None:
         self.error.setText(error)
         self.defaults = drivers or {}
-        for driver in sorted(self.defaults, key=lambda d: (d in (ANY_APP, STATION), not d.startswith("levylab"), d)):
+        for driver in sorted(self.defaults, key=lambda d: (d in (ANY_APP, STATION), not d.endswith(" app"),
+                                                              not d.startswith("levylab"), d)):
             self.driver.addItem(driver_label(driver), driver)
 
     def _driver_chosen(self) -> None:
         driver = self.driver.currentData()
         self.address.setText(self.defaults.get(driver, ""))
-        self.name.setText("" if driver in (ANY_APP, STATION) else driver.rpartition(".")[2])
+        self.name.setText("" if driver in (ANY_APP, STATION) else driver.rpartition(".")[2].removesuffix(" app"))
+        self.address.setPlaceholderText("" if driver in (ANY_APP, STATION) else "The driver's default")
         self.hint.setText({ANY_APP: "Give the address of its ZeroMQ port",
-                           STATION: "End the address with the instrument's name in FLEX"}.get(driver, ""))
+                           STATION: "End the address with the instrument's name in FLEX"}.get(
+                               driver, "Reads through the app, which must be running" if driver.endswith(" app") else ""))
 
     def _add(self) -> None:
         self.add.setEnabled(False)

@@ -14,5 +14,6 @@ APP = {
     "description": "Lock-in vs time to TDMS, with sweeps and other instruments' values",
     "module": "flex_lockin_recorder",
     "guide": "guide.md",
+    "icon": "icon.ico",
     "port": PORT,
 }

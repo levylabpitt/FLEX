@@ -87,9 +87,12 @@ def main(argv=None) -> int:
 
     from PySide6.QtWidgets import QApplication, QMessageBox
 
+    from flex.gui import theme
+
     app = QApplication(sys.argv[:1])
     app.setApplicationName("PiezoScanner")
     app.setOrganizationName("LevyLab")
+    theme.use_icon(app, "flex_piezoscanner")
 
     def excepthook(kind, value, tb):
         text = "".join(traceback.format_exception(kind, value, tb))

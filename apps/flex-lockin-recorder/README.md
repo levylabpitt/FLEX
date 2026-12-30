@@ -88,7 +88,8 @@ current arrives in A. The files have the measured channels, and the wiring as th
 
 *Instruments and parameters...*, then:
 
-1. *Add instrument*: choose its FLEX driver and address. *Any LevyLab app* takes an app without a
+1. *Add instrument*: choose a FLEX app on this PC (such as *d-scan app*), which must be running, or a FLEX
+   driver and its address. *Any LevyLab app* takes an app without a
    driver, by its command names. *An instrument of a FLEX station* reads through FLEX, for one that only
    one program can open: `tcp://localhost:29500/<name in FLEX>`. A lost connection is made again.
 2. *Add parameters*: choose the function, press *Read now*, and tick the values of the reply to record.

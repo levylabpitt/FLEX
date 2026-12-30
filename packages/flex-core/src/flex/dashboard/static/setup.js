@@ -1,4 +1,4 @@
-// Logbook (experiments by day) and Setup (this PC's station, another station, apps, flex.toml, drivers).
+// Logbook (experiments by day), Apps, and Setup (this PC's station, another station, flex.toml, drivers).
 "use strict";
 
 const isoSec = (iso) => iso ? Date.parse(String(iso).replace(" ", "T")) / 1000 : NaN;
@@ -80,13 +80,13 @@ function connectStation() {
   useStation(host, port);
 }
 
-const SETUP_TABS = [["station", "Station"], ["apps", "Apps"], ["config", "flex.toml"], ["drivers", "Drivers"]];
+const SETUP_TABS = [["station", "Station"], ["config", "flex.toml"], ["drivers", "Drivers"]];
 
 VIEWS.setup = async (main, tab) => {
   tab = SETUP_TABS.some(([t]) => t === tab) ? tab : "station";
   main.innerHTML = `<div class="head"><h1>Setup</h1><span class="dim">Set once, rarely changed.</span>
       <div class="tools"><div class="tabs">${SETUP_TABS.map(([t, n]) => `<button class="${t === tab ? "on" : ""}" onclick="go('setup','${t}')">${n}</button>`).join("")}</div></div></div><div id="setup-body"></div>`;
-  await ({ station: setupStation, apps: setupApps, config: setupConfig, drivers: setupDrivers })[tab]($("#setup-body"));
+  await ({ station: setupStation, config: setupConfig, drivers: setupDrivers })[tab]($("#setup-body"));
 };
 
 function setupStation(box) {
@@ -134,8 +134,9 @@ function appInstrument(app, s) {
   return { state: "unlisted" };
 }
 
-async function setupApps(box) {
+VIEWS.apps = async (main) => {
   let apps = await api("/api/apps");
+  if (ST.view !== "apps") return;
   const render = () => {
     const s = ST.station;
     const rows = apps.map(a => {
@@ -152,10 +153,11 @@ async function setupApps(box) {
       const connect = i.state === "unreached" && a.running
         ? `<button class="btn small primary" title="${esc(i.error || "")}" onclick="handOver('acquire','${esc(i.name)}')">Connect</button>` : "";
       const open = s?.local && !a.running ? `<button class="btn small" title="Start the app on this PC" onclick="openApp('${esc(a.name)}','${esc(a.title)}')">Open</button>` : "";
-      return `<tr><td><b>${esc(a.title)}</b><div class="faint" style="font-size:12px">${esc(a.description)}</div></td>
+      return `<tr><td><div class="app-name"><img src="/api/apps/${encodeURIComponent(a.name)}/icon" alt=""><div><b>${esc(a.title)}</b><div class="faint" style="font-size:12px">${esc(a.description)}</div></div></div></td>
         <td>${running}</td><td>${status}</td><td class="num">${connect} ${open}</td></tr>`;
     });
-    box.innerHTML = `<div class="box"><h2>Apps<span class="r">${apps.length} installed beside this FLEX</span></h2>
+    main.innerHTML = `<div class="head"><h1>Apps</h1><span class="dim">The programs with their own window and hardware, installed on this PC.</span></div>
+      <div class="box"><h2>Installed<span class="r">${apps.length}</span></h2>
       ${simpleTable(["app", "running", "its instrument on " + esc(s?.ok ? s.station : "the station"), ""], rows, "No apps installed. An app is a package in <code>apps/</code>, installed with <code>pip install -e</code>.")}
       <div class="why">Each app owns its hardware and serves it on its own port. Its window keeps working while FLEX uses it, and its controls wait while a run holds the station.
         An app started after FLEX connects by itself; <b>Connect</b> retries.</div></div>`;
@@ -164,7 +166,7 @@ async function setupApps(box) {
   const refresh = async () => { try { apps = await api("/api/apps"); render(); } catch (e) { /* keep the last list */ } };
   ST.hooks.station = refresh;
   ST.hooks.reshape = refresh;
-}
+};
 
 // Instruments the station opened itself: release one so another program can open the hardware.
 function handOverBox(s) {

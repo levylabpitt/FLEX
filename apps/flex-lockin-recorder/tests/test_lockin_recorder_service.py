@@ -3,6 +3,7 @@
 import json
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import numpy as np
 import pytest
@@ -243,6 +244,35 @@ def test_every_driver_can_be_offered():
     found = connections.drivers()
     assert found["levylab.ppms"] == "tcp://localhost:29270" and "flex.remote" not in found
     assert all(isinstance(address, str) for address in found.values())
+
+
+@pytest.fixture
+def dscan_app(monkeypatch):
+    """The d-scan app, as if installed, with its instrument served on another port."""
+    from flex.appkit import AppServer
+
+    server = AppServer("d-scan", {"dscan": _Meter("dscan")}, None)
+    port = urlsplit(server.address).port
+    monkeypatch.setattr(connections.components, "apps", lambda: {
+        "dscan": {"title": "d-scan", "port": port}, "lockin-recorder": {"title": "Lock-in Recorder", "port": 29530}})
+    for listing in (connections.apps, connections.drivers):
+        listing.cache_clear()
+    yield f"tcp://localhost:{port}"
+    server.close()
+    for listing in (connections.apps, connections.drivers):
+        listing.cache_clear()
+
+
+def test_a_flex_app_can_be_added_by_its_name(service, dscan_app):
+    offered = service.get_drivers()
+    assert offered["d-scan app"] == dscan_app
+    assert "Lock-in Recorder app" not in offered and "sphere.dscan" not in offered
+    service.add_instrument("d-scan", "d-scan app")
+    service.add_instrument("before", "sphere.dscan")  # as saved before the app was offered
+    until(lambda: all(i["ok"] for i in service.get_instruments()))
+    assert {i["address"] for i in service.get_instruments()} == {dscan_app}
+    service.add_columns("d-scan", "get_power", [{"name": "Power"}], every=0.2)
+    until(lambda: service.get_latest().get("Power") == 3)
 
 
 def test_instruments_come_back_with_the_app_and_after_an_outage(service, fake, settings_file):

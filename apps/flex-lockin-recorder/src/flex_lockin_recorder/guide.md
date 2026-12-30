@@ -22,7 +22,7 @@ the folder, file name and rates.
 | "Sweep two outputs together" | `run_sweep(station.recorder, config)`, in the format of the lock-in's `set_sweep` |
 | "Repeat the last sweep" | `run_sweep(station.recorder)` |
 | "What is X1 now?" | `get_latest()["X1"]` |
-| "Record the temperature too" | `add_instrument`, `read_function` to see the reply, then `add_columns` |
+| "Record the temperature too" | `add_instrument` (`get_drivers` lists what it can connect, FLEX apps too), `read_function` to see the reply, then `add_columns` |
 | "Note the insertion with the data" | `set_values({"Insertion": 78})` |
 
 Procedures are imported in the run script:

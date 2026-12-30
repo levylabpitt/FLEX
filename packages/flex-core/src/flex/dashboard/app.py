@@ -29,6 +29,7 @@ from flex.host import Host
 from flex.log import get_logger
 from flex.protocols.zmq import ZMQInstrumentError
 from flex.runner import RunClient
+from flex.shortcuts import icon_path
 
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 _LOCAL_NAMES = {"127.0.0.1", "localhost", "::1"}  # as urlsplit reports them
@@ -275,6 +276,13 @@ def create_app(host: Host | None = None) -> FastAPI:
                        if port and spec.driver == "flex.remote" and urlsplit(spec.address).port == port]
             out.append({"name": name, **info, "running": bool(port) and listening(port), "entries": entries})
         return out
+
+    @app.get("/api/apps/{name}/icon")
+    def app_icon(name: str):
+        info = components.apps().get(name)
+        if info is None:
+            raise HTTPException(404, f"No app '{name}'")
+        return Response(icon_path(info).read_bytes(), media_type="image/x-icon")
 
     @app.post("/api/apps/{name}/open")
     def open_app(name: str):

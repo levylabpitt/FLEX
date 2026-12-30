@@ -234,6 +234,7 @@ def main(argv=None) -> None:
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("d-scan")
     theme.apply(app)
+    theme.use_icon(app, "flex_dscan")
     try:
         server = serve(args.sim, args.port, **options)
     except Exception as e:

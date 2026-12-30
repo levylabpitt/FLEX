@@ -387,7 +387,7 @@ function commands() {
   }
   pendingRuns().forEach(r => out.push({ name: `review ${runName(r)}`, kind: "go", to: ["approve", r.id], hint: "waiting for approval" }));
   out.push({ name: "make safe", kind: "safe", hint: "every instrument to its safe state" });
-  [["open bench", "bench"], ["open live", "live"], ["open runs", "runs"], ["open logbook", "log"], ["open setup", "setup"]]
+  [["open bench", "bench"], ["open live", "live"], ["open runs", "runs"], ["open apps", "apps"], ["open logbook", "log"], ["open setup", "setup"]]
     .forEach(([n, v]) => out.push({ name: n, kind: "go", to: [v], hint: "" }));
   if (s?.ok) Object.keys(s.instruments).forEach(n => out.push({ name: `open ${n}`, kind: "go", to: ["inst", n], hint: "instrument panel" }));
   return out;

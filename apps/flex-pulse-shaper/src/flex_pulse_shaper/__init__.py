@@ -11,5 +11,6 @@ APP = {
     "description": "Spectrum, SLM, calibration and pulse shaping",
     "module": "flex_pulse_shaper",
     "guide": "guide.md",
+    "icon": "icon.ico",
     "port": PORT,
 }

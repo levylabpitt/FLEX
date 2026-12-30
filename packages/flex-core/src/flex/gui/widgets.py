@@ -357,7 +357,7 @@ class FlexBadge(QLabel):
         elif state == "failed":
             self._paint("FLEX not connected", theme.WARN,
                         f"FLEX lists '{name}' but could not connect: {status.get('error')}\n"
-                        "Connect it in the dashboard (Setup, Apps).")
+                        "Connect it on the dashboard's Apps page.")
         elif state == "absent":
             self._paint("Not in FLEX", theme.OFF,
                         f"FLEX runs without this app. To use it from FLEX, add to flex.toml:\n"

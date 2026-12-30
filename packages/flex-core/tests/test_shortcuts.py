@@ -54,4 +54,6 @@ def test_an_app_gets_its_own_shortcut(tmp_path):
         pytest.skip("the pulse shaper app is not installed")
     (link,) = shortcuts.create(into=[tmp_path], app="pulse-shaper")
     assert link.name == "Pulse shaper.lnk" and _read(link)["arguments"] == "-m flex_pulse_shaper"
+    icon = shortcuts.icon_path(apps()["pulse-shaper"])
+    assert icon.exists() and icon != shortcuts.icon_path() and _read(link)["icon"].startswith(str(icon))
     assert shortcuts.remove(into=[tmp_path], app="pulse-shaper") == [link]

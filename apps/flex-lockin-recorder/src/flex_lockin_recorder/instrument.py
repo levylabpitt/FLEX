@@ -279,8 +279,8 @@ class LockinRecorder(Instrument):
         return [c.describe() for c in list(self._connections.values())]
 
     def add_instrument(self, name: str, driver: str, address: str = "") -> None:
-        """Connect to an instrument to record from. ``driver`` is a FLEX driver, "any app" for any
-        LevyLab app, or "FLEX station" for an instrument of a station, with an address like
+        """Connect to an instrument to record from. ``driver`` is one of get_drivers: a FLEX app
+        such as "d-scan app", a FLEX driver, "any app" for any LevyLab app, or "FLEX station" for an instrument of a station, with an address like
         tcp://localhost:29500/ppms. An empty address is the driver's default. It connects in the
         background, and again whenever it is lost."""
         name = name.strip()

@@ -12,7 +12,7 @@ from typing import NamedTuple
 
 import pyqtgraph as pg
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from flex.gui import theme
 from flex.gui.widgets import FlexBadge
 from flex_lockin_recorder import PORT, TITLE, wiring
 from flex_lockin_recorder.gui.dialogs import (
@@ -861,7 +862,7 @@ def _split(name: str) -> tuple[str, int]:
 
 def prepare(app: QApplication) -> None:
     pg.setConfigOptions(antialias=True)
-    app.setWindowIcon(QIcon(str(Path(__file__).with_name("icon.ico"))))
+    theme.use_icon(app, "flex_lockin_recorder")
     app.setStyle("Fusion")
 
 

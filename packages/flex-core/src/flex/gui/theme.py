@@ -6,11 +6,13 @@ All colours an app uses come from here, so every FLEX app looks the same.
 
 from __future__ import annotations
 
+import sys
+from importlib.resources import files
 from pathlib import Path
 
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QPalette
+from PySide6.QtGui import QColor, QFont, QIcon, QPalette
 
 # -- base colours ------------------------------------------------------------------------------
 BG = "#1b1d21"  # window
@@ -120,6 +122,16 @@ QLabel[muted="true"] {{ color: {MUTED}; }}
 QLabel[warn="true"] {{ color: {WARN}; }}
 QLabel[card="true"] {{ background: {PANEL}; border: 1px solid {BORDER}; border-radius: 6px; padding: 10px; }}
 """
+
+
+def use_icon(app, module: str) -> None:
+    """Give the app's windows its own icon, ``icon.ico`` in its package, and on Windows its
+    own taskbar button."""
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(f"LevyLab.{module}")
+    app.setWindowIcon(QIcon(str(files(module).joinpath("icon.ico"))))
 
 
 def apply(app) -> None:

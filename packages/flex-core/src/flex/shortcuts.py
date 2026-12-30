@@ -18,7 +18,10 @@ NAME = "FLEX"
 APP_ID = "LevyLab.FLEX"
 
 
-def icon_path() -> Path:
+def icon_path(app: dict | None = None) -> Path:
+    """FLEX's icon, or that of an app (its entry in ``flex.components.apps``) which has one."""
+    if app and app["icon"]:
+        return Path(str(files(app["module"]).joinpath(app["icon"])))
     return Path(str(files("flex.dashboard").joinpath("icon.ico")))
 
 
@@ -44,6 +47,7 @@ def create(into: list[Path] | None = None, *, desktop: bool = True, app: str = "
     if not pythonw.exists():
         raise FileNotFoundError(f"{pythonw} not found: this Python cannot start an app without a console")
     name, args, about = NAME, "-m flex app", "FLEX: this PC's station, runner and dashboard"
+    info = None
     if app:
         from flex.components import ComponentError, apps
 
@@ -62,7 +66,7 @@ def create(into: list[Path] | None = None, *, desktop: bool = True, app: str = "
         )
         # values travel in the environment, so nothing needs quoting for PowerShell
         env = {**os.environ, "FLEX_LNK": str(link), "FLEX_TARGET": str(pythonw), "FLEX_ARGS": args,
-               "FLEX_ICON": str(icon_path()), "FLEX_ABOUT": about}
+               "FLEX_ICON": str(icon_path(info)), "FLEX_ABOUT": about}
         subprocess.run(["powershell", "-NoProfile", "-Command", script], check=True, env=env,
                        capture_output=True, creationflags=_no_window())
         written.append(link)

@@ -55,6 +55,8 @@ nav button .lab { display: flex; align-items: center; gap: 10px; }
 nav button svg { width: 17px; height: 17px; flex: none; opacity: .8; }
 nav button.on svg { opacity: 1; color: var(--brand); }
 nav button b { background: var(--warn); color: var(--panel); border-radius: 2px; padding: 0 6px; font-size: 12px; }
+.app-name { display: flex; align-items: center; gap: 12px; }
+.app-name img { width: 40px; height: 40px; flex: none; }
 nav hr { border: none; border-top: 1px solid var(--line2); margin: 8px 14px; }
 nav .foot { margin-top: auto; padding: 10px 18px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--faint); }
 nav .foot label { display: flex; gap: 6px; align-items: center; color: var(--dim); cursor: pointer; }

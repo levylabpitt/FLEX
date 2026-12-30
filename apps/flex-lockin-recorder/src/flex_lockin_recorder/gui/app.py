@@ -310,8 +310,8 @@ class Window(QMainWindow):
         form.addRow("Comments", comments)
 
         time_log = Card("Time log")
-        self.interval = QDoubleSpinBox(minimum=0.1, maximum=3600, value=1, decimals=1, suffix=" s",
-                                       keyboardTracking=False)
+        self.interval = QDoubleSpinBox(minimum=0.05, maximum=86400, value=1, decimals=2,
+                                       suffix=" s", keyboardTracking=False)
         self.interval.setToolTip("Each row is the mean of all samples in this time")
         self.interval.valueChanged.connect(lambda value: self._edited("interval", value))
         self.time_plot.refresh_every.changed.connect(
@@ -470,12 +470,13 @@ class Window(QMainWindow):
         """Send what is in the fields, then the command. Asks for the folder if there is none."""
         if not self.folder.text().strip() and not self._browse():
             return
+        self.interval.interpretText()  # sends what is typed
         self.busy = True
         self._enable()
         self.link.ask("configure",
                       lambda _result, error: self._answered(method, error) if error else self._ask(method, **params),
                       folder=self.folder.text().strip(), name=self.name.text().strip(),
-                      comments=self.comments.toPlainText(), interval=self.interval.value())
+                      comments=self.comments.toPlainText())
         for text in (self.folder, self.name, self.comments.document()):
             text.setModified(False)
 
@@ -620,7 +621,7 @@ class Window(QMainWindow):
                 ("folder", self.folder.isModified(), self.folder.setText),
                 ("name", self.name.isModified(), self.name.setText),
                 ("comments", self.comments.document().isModified(), self.comments.setPlainText),
-                ("interval", self.interval.lineEdit().isModified(), self.interval.setValue),
+                ("interval", self.interval.lineEdit().isModified(), self._show_interval),
                 ("sweep", self.sweep_edited.isActive(), self._show_sweep)):
             if settings[name] != self._shown_settings.get(name) and not typing:
                 put(settings[name])
@@ -635,6 +636,11 @@ class Window(QMainWindow):
                 REFRESH[shown] = settings["refresh"]
                 box.addItem(shown)
             box.setCurrentText(shown)
+
+    def _show_interval(self, seconds: float) -> None:
+        self.interval.blockSignals(True)  # what the box rounds it to is not the user's change
+        self.interval.setValue(seconds)
+        self.interval.blockSignals(False)
 
     def _show_sweep(self, config: dict) -> None:
         try:

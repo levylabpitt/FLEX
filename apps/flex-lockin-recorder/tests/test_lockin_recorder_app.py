@@ -163,6 +163,30 @@ def test_a_click_on_the_arrows_changes_the_rate(window, client):
     until(lambda: box.currentText() == "3 s" and w.interval.value() == 2)
 
 
+def test_the_window_keeps_an_interval_it_cannot_show_and_follows_a_run(window, client):
+    w = window()
+    client.call("configure", interval=0.125)
+    until(lambda: w.interval.value() == pytest.approx(0.125, abs=0.006))
+    client._request("leaseAcquire", 5, holder="run 7", token="t", ttl=30)
+    until(lambda: w.held)
+    client._link.call("call", {"instrument": "recorder", "method": "start_recording", "lease": "t"})
+    until(lambda: w.recording and w.time_plot.regions[0].isVisible())
+
+    def shaded():
+        first, last = w.time_plot.regions[0].getRegion()
+        return last - first
+
+    seen = w.rows.count
+    until(lambda: w.rows.count > seen + 3 and shaded() > 1)
+    client._request("leaseRelease", 5, token="t")
+    until(lambda: w.record.isEnabled())
+    w.record.click()
+    until(lambda: not w.recording)
+    w.record.click()
+    until(lambda: w.recording)
+    assert client.call("get_settings")["interval"] == 0.125 and not w.warnings
+
+
 def test_dark_mode_is_remembered(window):
     w = window()
     dark = w.dark
@@ -461,3 +485,12 @@ def free_port():
                 return one.getsockname()[1]
             except (OSError, OverflowError):
                 continue
+
+
+@pytest.mark.parametrize("module", ["flex_lockin_recorder.gui.app", "flex.gui.widgets"])
+def test_the_window_uses_pyside_on_a_pc_that_also_has_pyqt(module, tmp_path):
+    (tmp_path / "PyQt6").mkdir()
+    (tmp_path / "PyQt6" / "__init__.py").write_text("raise SystemExit('PyQt6 was loaded')")
+    done = subprocess.run([sys.executable, "-c", f"import {module}"], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "PYTHONPATH": str(tmp_path)})
+    assert done.returncode == 0, done.stderr

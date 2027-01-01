@@ -135,24 +135,25 @@ function appInstrument(app, s) {
 }
 
 VIEWS.apps = async (main) => {
-  let apps = await api("/api/apps");
+  let apps = await api("/api/apps?check=false");  // the list first, who runs a moment later
   if (ST.view !== "apps") return;
   const render = () => {
     const s = ST.station;
     const rows = apps.map(a => {
       const i = appInstrument(a, s);
       const running = a.running ? `<span class="dot ok"></span> running, serving on port ${a.port}`
+        : a.running === null ? '<span class="faint">checking…</span>'
         : `<span class="dot"></span> <span class="faint">not running (serves on port ${a.port})</span>`;
       const status = {
         off: '<span class="faint">station not reachable</span>',
         unlisted: `<span class="faint">not in this station's flex.toml: add</span> <code>[instruments.&lt;name&gt;] driver = "flex.remote", address = "tcp://localhost:${a.port}"</code>`,
-        served: a.running ? `<span class="dot ok"></span> FLEX uses it as <code>${esc(i.name)}</code>`
+        served: a.running !== false ? `<span class="dot ok"></span> FLEX uses it as <code>${esc(i.name)}</code>`
           : `<span class="dot warn"></span> FLEX lists it as <code>${esc(i.name)}</code>; its requests fail until the app runs again`,
-        unreached: `<span class="dot warn"></span> listed as <code>${esc(i.name)}</code>, not connected <span class="faint">${a.running ? "" : "(start the app)"}</span>`,
+        unreached: `<span class="dot warn"></span> listed as <code>${esc(i.name)}</code>, not connected <span class="faint">${a.running === false ? "(start the app)" : ""}</span>`,
       }[i.state];
       const connect = i.state === "unreached" && a.running
         ? `<button class="btn small primary" title="${esc(i.error || "")}" onclick="handOver('acquire','${esc(i.name)}')">Connect</button>` : "";
-      const open = s?.local && !a.running ? `<button class="btn small" title="Start the app on this PC" onclick="openApp('${esc(a.name)}','${esc(a.title)}')">Open</button>` : "";
+      const open = s?.local && a.running === false ? `<button class="btn small" title="Start the app on this PC" onclick="openApp('${esc(a.name)}','${esc(a.title)}')">Open</button>` : "";
       return `<tr><td><div class="app-name"><img src="/api/apps/${encodeURIComponent(a.name)}/icon" alt=""><div><b>${esc(a.title)}</b><div class="faint" style="font-size:12px">${esc(a.description)}</div></div></div></td>
         <td>${running}</td><td>${status}</td><td class="num">${connect} ${open}</td></tr>`;
     });
@@ -163,9 +164,17 @@ VIEWS.apps = async (main) => {
         An app started after FLEX connects by itself; <b>Connect</b> retries.</div></div>`;
   };
   render();
-  const refresh = async () => { try { apps = await api("/api/apps"); render(); } catch (e) { /* keep the last list */ } };
+  const refresh = async () => {
+    try {
+      const list = await api("/api/apps");
+      if (ST.hooks.station !== refresh) return;  // another page is open by now
+      apps = list;
+      render();
+    } catch (e) { /* keep the last list */ }
+  };
   ST.hooks.station = refresh;
   ST.hooks.reshape = refresh;
+  refresh();
 };
 
 // Instruments the station opened itself: release one so another program can open the hardware.

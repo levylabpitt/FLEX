@@ -118,6 +118,28 @@ def test_drivers_listed(client):
     assert any(d["name"] == "levylab.lockin" for d in drivers)
 
 
+def test_apps_are_checked_together(client, monkeypatch):
+    import threading
+
+    from flex import components
+
+    info = {"title": "", "description": "", "module": "m", "guide": "", "icon": ""}
+    monkeypatch.setattr(components, "apps", lambda: {
+        "a": {**info, "port": 1}, "b": {**info, "port": 2}, "c": {**info, "port": None}})
+    both = threading.Barrier(2, timeout=5)  # passes only if two checks wait at the same time
+    asked = []
+
+    def listening(port):
+        asked.append(port)
+        both.wait()
+        return port == 2
+
+    monkeypatch.setattr("flex.station.listening", listening)
+    listed = client.get("/api/apps?check=false").json()
+    assert [a["running"] for a in listed] == [None, None, None] and not asked
+    assert {a["name"]: a["running"] for a in client.get("/api/apps").json()} == {"a": False, "b": True, "c": False}
+
+
 def test_config_roundtrip(client, tmp_path):
     raw = client.get("/api/config/raw").json()
     assert raw["path"].endswith("flex.toml")

@@ -13,6 +13,7 @@ import re
 import socket
 import threading
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files
 from typing import Any
 from urllib.parse import urlsplit
@@ -258,9 +259,10 @@ def create_app(host: Host | None = None) -> FastAPI:
     # -- apps ---------------------------------------------------------------
 
     @app.get("/api/apps")
-    def installed_apps():
-        """The apps installed beside this FLEX: whether each runs (``running``) and which of
-        this station's flex.toml entries reach it (``entries``, flex.remote at its port)."""
+    def installed_apps(check: bool = True):
+        """The apps installed beside this FLEX: whether each runs (``running``, None with
+        ``check`` off) and which of this station's flex.toml entries reach it (``entries``,
+        flex.remote at its port)."""
         from flex.config import load_config
         from flex.station import listening
 
@@ -274,7 +276,13 @@ def create_app(host: Host | None = None) -> FastAPI:
             port = info.get("port")
             entries = [n for n, spec in cfg.instruments.items()
                        if port and spec.driver == "flex.remote" and urlsplit(spec.address).port == port]
-            out.append({"name": name, **info, "running": bool(port) and listening(port), "entries": entries})
+            out.append({"name": name, **info, "running": None, "entries": entries})
+        if check and out:
+            # A closed port takes the whole timeout on Windows, so ask them all at once.
+            with ThreadPoolExecutor(len(out)) as pool:
+                states = pool.map(lambda a: bool(a["port"]) and listening(a["port"]), out)
+                for a, running in zip(out, states, strict=True):
+                    a["running"] = running
         return out
 
     @app.get("/api/apps/{name}/icon")
